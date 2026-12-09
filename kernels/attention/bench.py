@@ -221,8 +221,8 @@ def make_prepared_kernel(N_CTX, args, torch_dtype, n_sets):
 
     Mirrors ``run_gluon_attention``'s launch, but hoists the argument binding and
     specialization lookup out of the dispatch loop (see ``scripts/prepared_kernel.py``).
-    The single autotune config is read off the kernel module, so the prepared launch
-    compiles the same specialization the ordinary path would have picked.
+    Multi-dispatch modules bind their own sequence and workspace in prepare_attention.
+    Single-dispatch modules use the same autotune config as the ordinary path.
     """
     sys.path.insert(
         0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts")
@@ -230,13 +230,15 @@ def make_prepared_kernel(N_CTX, args, torch_dtype, n_sets):
     from prepared_kernel import PreparedKernel  # noqa: E402
 
     fa = sys.modules[_FA_MODULE]
-    cfg = fa.get_gluon_cdna_autotune_configs()[0]
-    BLOCK_M, BLOCK_N = cfg.kwargs["BLOCK_M"], cfg.kwargs["BLOCK_N"]
 
     sets = [
         make_inputs(args.batch, args.hq, args.hk, N_CTX, args.d, torch_dtype, args.layout)
         for _ in range(n_sets)
     ]
+    if hasattr(fa, "prepare_attention"):
+        return fa.prepare_attention(sets, _SCALE_ON_Q), sets
+    cfg = fa.get_gluon_cdna_autotune_configs()[0]
+    BLOCK_M, BLOCK_N = cfg.kwargs["BLOCK_M"], cfg.kwargs["BLOCK_N"]
     q0, k0, _, o0, md0 = sets[0]
     batch, nheads_q, nheads_k, head_size = get_shape_from_layout(q0, k0, md0)
 

@@ -247,6 +247,13 @@ GLUON_AUTOTUNE_KEYS = ["IS_CAUSAL", "N_CTX", "HQ", "HK"]
 
 
 @gluon.jit
+def _wait_group(pending: gl.constexpr, sync_lds: gl.constexpr):
+    cdna4_async.wait_group(pending)
+    if sync_lds:
+        gl.barrier()
+
+
+@gluon.jit
 def _attention_pass(
     Q,
     K,
@@ -279,6 +286,7 @@ def _attention_pass(
     BLOCK_N: gl.constexpr,
     SCALE_ON_Q: gl.constexpr,
     FIXED: gl.constexpr,
+    SYNC_LDS: gl.constexpr = False,
 ):
     """
     Gluon FMHA forward kernel (AMD CDNA4 / gfx950).
@@ -533,7 +541,7 @@ def _attention_pass(
         # No-op when nothing has been issued, which is the case on the register path. With Q
         # in flight it would drain ACQ and expose the very latency the DMA path hides, so it
         # is gated rather than deleted.
-        cdna4_async.wait_group(0)
+        _wait_group(0, SYNC_LDS)
 
     # Intended steady-state async depth: keep 2*BUF_DEPTH-2 == 2 commit groups in
     # flight, so a wait_group(2) before each LDS read drains exactly the tile being
@@ -560,7 +568,7 @@ def _attention_pass(
     cdna4_async.buffer_load_to_shared(kt_smem.index(1), k_base + kt_step, kt_off)
     cdna4_async.commit_group()  # ACK[1]
 
-    cdna4_async.wait_group(2)  # Q and K[0] complete
+    _wait_group(2, SYNC_LDS)  # Q and K[0] complete
     # SCALE_ON_Q (the default): fold qk_scale into Q ONCE, outside the loop. qk then
     # already carries the scale, so VEC1's per-element fma(qk, qk_scale, -m_new) collapses
     # to a plain subtract and the row max needs no scale multiply -- it also shortens the
@@ -591,7 +599,7 @@ def _attention_pass(
     gl.barrier()  # WAR: LRK[0] ds_read vs K[2] write
     cdna4_async.buffer_load_to_shared(kt_smem.index(0), k_base + 2 * kt_step, kt_off)
     cdna4_async.commit_group()  # ACK[2] (slot0 reuse)
-    cdna4_async.wait_group(1)  # K[1] complete
+    _wait_group(1, SYNC_LDS)  # K[1] complete
     kt_dot = cdna4_async.load_shared_relaxed(
         kt_smem.index(1), kt_dot_layout
     )  # LRK[1] -> K regs tile 1
@@ -626,7 +634,7 @@ def _attention_pass(
                 qk_scale,
                 SCALE_ON_Q, FIXED,
             )  # VEC2 (sum+cvt; rescale in prior mem2)
-        cdna4_async.wait_group(WAIT_LOOP - 1)
+        _wait_group(WAIT_LOOP - 1, SYNC_LDS)
         with warp_pipeline_stage("mem1"):
             v_dot = cdna4_async.load_shared_relaxed(v_smem.index(0), v_dot_layout)  # LRV
             cdna4_async.buffer_load_to_shared(
@@ -638,7 +646,7 @@ def _attention_pass(
             m_run, score_0, score_1, score_2, score_3, alpha_c = sc_vec1(
                 qk, m_run, qk_scale, SCALE_ON_Q, FIXED
             )  # VEC1
-        cdna4_async.wait_group(WAIT_LOOP - 1)
+        _wait_group(WAIT_LOOP - 1, SYNC_LDS)
         with warp_pipeline_stage("mem2"):
             kt_dot = cdna4_async.load_shared_relaxed(kt_smem.index(0), kt_dot_layout)  # LRK
             cdna4_async.buffer_load_to_shared(
@@ -663,7 +671,7 @@ def _attention_pass(
                 qk_scale,
                 SCALE_ON_Q, FIXED,
             )  # VEC2 (sum+cvt; rescale in prior mem2)
-        cdna4_async.wait_group(WAIT_LOOP - 1)
+        _wait_group(WAIT_LOOP - 1, SYNC_LDS)
         with warp_pipeline_stage("mem1"):
             v_dot = cdna4_async.load_shared_relaxed(v_smem.index(1), v_dot_layout)  # LRV
             cdna4_async.buffer_load_to_shared(
@@ -675,7 +683,7 @@ def _attention_pass(
             m_run, score_0, score_1, score_2, score_3, alpha_c = sc_vec1(
                 qk, m_run, qk_scale, SCALE_ON_Q, FIXED
             )  # VEC1
-        cdna4_async.wait_group(WAIT_LOOP - 1)
+        _wait_group(WAIT_LOOP - 1, SYNC_LDS)
         with warp_pipeline_stage("mem2"):
             kt_dot = cdna4_async.load_shared_relaxed(kt_smem.index(1), kt_dot_layout)  # LRK
             cdna4_async.buffer_load_to_shared(
@@ -702,7 +710,7 @@ def _attention_pass(
                 qk_scale,
                 SCALE_ON_Q, FIXED,
             )  # VEC2
-        cdna4_async.wait_group(WAIT_LOOP - 1)
+        _wait_group(WAIT_LOOP - 1, SYNC_LDS)
         with warp_pipeline_stage("mem1"):
             v_dot = cdna4_async.load_shared_relaxed(v_smem.index(0), v_dot_layout)  # LRV
             cdna4_async.buffer_load_to_shared(
@@ -714,7 +722,7 @@ def _attention_pass(
             m_run, score_0, score_1, score_2, score_3, alpha_c = sc_vec1(
                 qk, m_run, qk_scale, SCALE_ON_Q, FIXED
             )  # VEC1
-        cdna4_async.wait_group(WAIT_LOOP - 1)
+        _wait_group(WAIT_LOOP - 1, SYNC_LDS)
         with warp_pipeline_stage("mem2"):
             kt_dot = cdna4_async.load_shared_relaxed(kt_smem.index(0), kt_dot_layout)  # LRK
             cdna4_async.buffer_load_to_shared(
@@ -742,7 +750,7 @@ def _attention_pass(
     if not Q_DMA:
         q_dot = cdna4_async.load_shared_relaxed(q_smem, q_dot_layout)
     qk = mfma_cdna4(q_dot, kt_dot, qk)  # dot_qk[n-2]
-    cdna4_async.wait_group(2)  # V[n-3] complete
+    _wait_group(2, SYNC_LDS)  # V[n-3] complete
     v_dot = cdna4_async.load_shared_relaxed(v_smem.index(s_nm3), v_dot_layout)  # LRV[n-3]
     l_i, p_dot = sc_vec2(
         l_i,
@@ -762,7 +770,7 @@ def _attention_pass(
     gl.barrier()  # WAR: LRV[n-3] vs V[n-1] write
     cdna4_async.buffer_load_to_shared(v_smem.index(s_nm1), v_base + nm1 * v_step, v_off)
     cdna4_async.commit_group()  # ACV[n-1]
-    cdna4_async.wait_group(2)  # K[n-1] complete
+    _wait_group(2, SYNC_LDS)  # K[n-1] complete
     kt_dot = cdna4_async.load_shared_relaxed(
         kt_smem.index(s_nm1), kt_dot_layout
     )  # LRK[n-1] -> K regs tile n-1
@@ -772,7 +780,7 @@ def _attention_pass(
     if not Q_DMA:
         q_dot = cdna4_async.load_shared_relaxed(q_smem, q_dot_layout)
     qk = mfma_cdna4(q_dot, kt_dot, qk)  # dot_qk[n-1]
-    cdna4_async.wait_group(1)  # V[n-2] complete
+    _wait_group(1, SYNC_LDS)  # V[n-2] complete
     v_dot = cdna4_async.load_shared_relaxed(v_smem.index(s_nm2), v_dot_layout)  # LRV[n-2]
     l_i, p_dot = sc_vec2(
         l_i,
@@ -791,7 +799,7 @@ def _attention_pass(
         acc, l_i = rescale_lazy(acc, l_i, alpha_c)  # rescale for tile n-1
 
     # output tile n-1 (final; no further dot_qk / prefetch)
-    cdna4_async.wait_group(0)  # V[n-1] complete
+    _wait_group(0, SYNC_LDS)  # V[n-1] complete
     v_dot = cdna4_async.load_shared_relaxed(v_smem.index(s_nm1), v_dot_layout)  # LRV[n-1]
     l_i, p_dot = sc_vec2(
         l_i,
@@ -870,6 +878,7 @@ def gluon_attn_fwd(
     BLOCK_DMODEL: gl.constexpr,
     BLOCK_N: gl.constexpr,
     SCALE_ON_Q: gl.constexpr = True,
+    SYNC_LDS: gl.constexpr = False,
 ):
     # The prologue reads three K tiles before entering the unrolled loop.
     gl.static_assert(N_CTX >= 3 * BLOCK_N, "the FMHA pipeline needs at least three K tiles")
@@ -918,7 +927,7 @@ def gluon_attn_fwd(
                 stride_kz, stride_kh, stride_kn, stride_kk,
                 stride_vz, stride_vh, stride_vk, stride_vn,
                 stride_oz, stride_oh, stride_om, stride_on,
-                HQ, HK, N_CTX, IS_CAUSAL, BLOCK_M, BLOCK_DMODEL, BLOCK_N, SCALE_ON_Q, False,
+                HQ, HK, N_CTX, IS_CAUSAL, BLOCK_M, BLOCK_DMODEL, BLOCK_N, SCALE_ON_Q, False, SYNC_LDS,
             )
             return
     replay = _attention_pass(
@@ -927,7 +936,7 @@ def gluon_attn_fwd(
         stride_kz, stride_kh, stride_kn, stride_kk,
         stride_vz, stride_vh, stride_vk, stride_vn,
         stride_oz, stride_oh, stride_om, stride_on,
-        HQ, HK, N_CTX, IS_CAUSAL, BLOCK_M, BLOCK_DMODEL, BLOCK_N, SCALE_ON_Q, True,
+        HQ, HK, N_CTX, IS_CAUSAL, BLOCK_M, BLOCK_DMODEL, BLOCK_N, SCALE_ON_Q, True, SYNC_LDS,
     )
     if replay:
         _attention_pass(
@@ -936,7 +945,7 @@ def gluon_attn_fwd(
             stride_kz, stride_kh, stride_kn, stride_kk,
             stride_vz, stride_vh, stride_vk, stride_vn,
             stride_oz, stride_oh, stride_om, stride_on,
-            HQ, HK, N_CTX, IS_CAUSAL, BLOCK_M, BLOCK_DMODEL, BLOCK_N, SCALE_ON_Q, False,
+            HQ, HK, N_CTX, IS_CAUSAL, BLOCK_M, BLOCK_DMODEL, BLOCK_N, SCALE_ON_Q, False, SYNC_LDS,
         )
 
 
