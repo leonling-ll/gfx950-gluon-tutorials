@@ -12,7 +12,7 @@ from fmha_v4_m16_split import (
     launch_split,
     prepare_attention_sets,
     run_attention,
-    run_probe_route,
+    run_fixed_if_selected,
     split_attention_pass,
 )
 from triton.experimental import gluon
@@ -40,10 +40,9 @@ def probe_and_normal(
     BLOCK_N: gl.constexpr,
     SCALE_ON_Q: gl.constexpr,
 ):
-    head, tile, batch, active = balanced_coordinates(HQ, N_CTX, BLOCK_M)
-    if not active:
-        return
-    target = (head + batch + tile // 32) % HQ
+    # The probe grid has one slot per logical head and 32 query tiles per batch.
+    head = gl.program_id(0)
+    target = (head + gl.program_id(2)) % HQ
     delta = (target - head).to(gl.int64)
     Q += delta * stride_qh
     K += delta * stride_kh
@@ -98,17 +97,17 @@ def probe_and_normal(
     else:
         energy = gl.sum(gl.sum(scores * scores, axis=1), axis=0)
         route = gl.where(energy > 5.0 * scores.shape[0] * scores.shape[1], 2, 0)
-    gl.store(
-        Flags + (gl.program_id(2) * HQ + remap_xcd(gl.program_id(0), HQ)) * 32 + gl.program_id(1),
-        route,
-    )
-    run_probe_route(
+    route = run_fixed_if_selected(
         route, Q, K, V, SM_SCALE, L, Out,
         stride_qz, stride_qh, stride_qm, stride_qk,
         stride_kz, stride_kh, stride_km, stride_kk,
         stride_vz, stride_vh, stride_vm, stride_vk,
         stride_oz, stride_oh, stride_om, stride_ok,
         HQ, HK, N_CTX, IS_CAUSAL, BLOCK_M, BLOCK_DMODEL, BLOCK_N, SCALE_ON_Q,
+    )
+    gl.store(
+        Flags + (gl.program_id(2) * HQ + remap_xcd(gl.program_id(0), HQ)) * 32 + gl.program_id(1),
+        route,
     )
 
 
@@ -157,8 +156,7 @@ def stress_after_normal(
             TILE_LOCAL=True,
             HIGH_IN_SECOND_HALF=True,
         )
-        if replay:
-            gl.store(flag, 3)
+        gl.store(flag, gl.where(replay, 3, 1))
     elif route == 4:
         replay = split_attention_pass(
             Q, K, V,
@@ -173,8 +171,7 @@ def stress_after_normal(
             TILE_LOCAL=True,
             HIGH_IN_SECOND_HALF=False,
         )
-        if replay:
-            gl.store(flag, 3)
+        gl.store(flag, gl.where(replay, 3, 4))
 
 
 def launch_into(q, k, v, o, lse, flags, metadata):

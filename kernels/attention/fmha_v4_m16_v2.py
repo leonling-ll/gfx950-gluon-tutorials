@@ -287,6 +287,7 @@ def _attention_pass(
     SCALE_ON_Q: gl.constexpr,
     FIXED: gl.constexpr,
     SYNC_LDS: gl.constexpr = False,
+    USE_REGISTER_Q: gl.constexpr = False,
 ):
     """
     Gluon FMHA forward kernel (AMD CDNA4 / gfx950).
@@ -416,7 +417,9 @@ def _attention_pass(
         if SCALE_ON_Q:
             q = (q.to(gl.float32) * qk_scale).to(Q.dtype.element_ty)
         q_smem.store(q)
-        q_dot = q_smem.load(q_dot_layout)
+        # The online fallback can use the scaled register tile for its first QK.
+        # The LDS copy remains available for both tail reloads.
+        q_dot = gl.convert_layout(q, q_dot_layout) if USE_REGISTER_Q else q_smem.load(q_dot_layout)
 
     m_i = gl.full([BLOCK_M], float("-inf"), dtype=gl.float32, layout=mma_m_layout)
     if FIXED:

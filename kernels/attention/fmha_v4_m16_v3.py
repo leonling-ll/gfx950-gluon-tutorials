@@ -11,7 +11,7 @@ from fmha_v4_m16_split import (
     launch_split,
     prepare_attention_sets,
     run_attention,
-    run_probe_route,
+    run_fixed_if_selected,
     split_attention_pass,
 )
 from triton.experimental import gluon
@@ -60,8 +60,7 @@ def probe_and_normal(
     # 0 runs the fixed pass, 1 splits the two halves, and 2 goes directly online.
     route = gl.where(gl.sum(variance, axis=0) <= 40.0, 0, 2)
     route = gl.where((right >= 3) & (left == 0), 1, route)
-    gl.store(Flags + (z * HQ + h) * 32 + m, route)
-    run_probe_route(
+    route = run_fixed_if_selected(
         route, Q, K, V, SM_SCALE, L, Out,
         stride_qz, stride_qh, stride_qm, stride_qk,
         stride_kz, stride_kh, stride_km, stride_kk,
@@ -69,6 +68,7 @@ def probe_and_normal(
         stride_oz, stride_oh, stride_om, stride_ok,
         HQ, HK, N_CTX, IS_CAUSAL, BLOCK_M, BLOCK_DMODEL, BLOCK_N, SCALE_ON_Q,
     )
+    gl.store(Flags + (z * HQ + h) * 32 + m, route)
 
 
 @gluon.jit
@@ -108,8 +108,7 @@ def stress_after_normal(
             TILE_LOCAL=False,
             HIGH_IN_SECOND_HALF=True,
         )
-        if replay:
-            gl.store(flag, 3)
+        gl.store(flag, gl.where(replay, 3, 1))
 
 
 def launch_into(q, k, v, o, lse, flags, metadata):

@@ -80,7 +80,7 @@ def balanced_coordinates(HQ: gl.constexpr, N_CTX: gl.constexpr, BLOCK_M: gl.cons
 
 
 @gluon.jit
-def run_probe_route(
+def run_fixed_if_selected(
     route, Q, K, V, SM_SCALE: gl.constexpr, L, Out,
     stride_qz, stride_qh, stride_qm, stride_qk,
     stride_kz, stride_kh, stride_km, stride_kk,
@@ -88,7 +88,7 @@ def run_probe_route(
     stride_oz, stride_oh, stride_om, stride_ok,
     HQ: gl.constexpr, HK: gl.constexpr, N_CTX: gl.constexpr, IS_CAUSAL: gl.constexpr, BLOCK_M: gl.constexpr, BLOCK_DMODEL: gl.constexpr, BLOCK_N: gl.constexpr, SCALE_ON_Q: gl.constexpr,
 ):
-    """Complete Normal and direct-online workgroups inside the probe dispatch."""
+    """Complete the fixed pass for route 0. Route 5 defers a failed fixed pass to fallback."""
     if route == 0:
         miss = v2._attention_pass(
             Q, K, V,
@@ -102,32 +102,8 @@ def run_probe_route(
             BLOCK_M, BLOCK_DMODEL, BLOCK_N, SCALE_ON_Q,
             True,
         )
-        if miss:
-            v2._attention_pass(
-                Q, K, V,
-                SM_SCALE,
-                L, Out,
-                stride_qz, stride_qh, stride_qm, stride_qk,
-                stride_kz, stride_kh, stride_km, stride_kk,
-                stride_vz, stride_vh, stride_vm, stride_vk,
-                stride_oz, stride_oh, stride_om, stride_ok,
-                HQ, HK, N_CTX, IS_CAUSAL,
-                BLOCK_M, BLOCK_DMODEL, BLOCK_N, SCALE_ON_Q,
-                False,
-            )
-    elif route == 2:
-        v2._attention_pass(
-            Q, K, V,
-            SM_SCALE,
-            L, Out,
-            stride_qz, stride_qh, stride_qm, stride_qk,
-            stride_kz, stride_kh, stride_km, stride_kk,
-            stride_vz, stride_vh, stride_vm, stride_vk,
-            stride_oz, stride_oh, stride_om, stride_ok,
-            HQ, HK, N_CTX, IS_CAUSAL,
-            BLOCK_M, BLOCK_DMODEL, BLOCK_N, SCALE_ON_Q,
-            False,
-        )
+        return gl.where(miss, 5, 0)
+    return route
 
 
 @gluon.jit
@@ -662,7 +638,9 @@ def split_attention_pass(
             )  # ACV
             cdna4_async.commit_group()
 
-    # -- Odd tail tile (constexpr; only when n_blocks is even) -------------
+    # Reload the scaled Q tile once as the loop drains, ending its long VGPR live range.
+    if not Q_DMA:
+        q_dot = cdna4_async.load_shared_relaxed(q_smem, q_dot_layout)
     if ODD_TAIL:
         block_n = block_start + main_loop_pairs * 2
         with warp_pipeline_stage("dot1"):
@@ -829,7 +807,10 @@ def fallback(
 ):
     ptr = Flags + (gl.program_id(2) * HQ + remap_xcd(gl.program_id(0), HQ)) * 32 + gl.program_id(1)
     route = gl.load(ptr)
-    if route == 3:
+    # Route 5 records a fixed-pass miss between dispatches. Restore the public probe flag.
+    if route == 5:
+        gl.store(ptr, 0)
+    if (route == 2) | (route == 3) | (route == 5):
         v2._attention_pass(
             Q, K, V,
             SM_SCALE,
@@ -840,7 +821,7 @@ def fallback(
             stride_oz, stride_oh, stride_om, stride_on,
             HQ, HK, N_CTX, IS_CAUSAL,
             BLOCK_M, BLOCK_DMODEL, BLOCK_N, SCALE_ON_Q,
-            False,
+            False, USE_REGISTER_Q=True,
         )
 
 
