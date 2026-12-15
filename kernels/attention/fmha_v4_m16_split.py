@@ -107,6 +107,49 @@ def run_fixed_if_selected(
 
 
 @gluon.jit
+def run_fixed_inline_miss(
+    Q, K, V, SM_SCALE: gl.constexpr, L, Out,
+    stride_qz, stride_qh, stride_qm, stride_qk,
+    stride_kz, stride_kh, stride_km, stride_kk,
+    stride_vz, stride_vh, stride_vm, stride_vk,
+    stride_oz, stride_oh, stride_om, stride_ok,
+    HQ: gl.constexpr, HK: gl.constexpr, N_CTX: gl.constexpr, IS_CAUSAL: gl.constexpr, BLOCK_M: gl.constexpr, BLOCK_DMODEL: gl.constexpr, BLOCK_N: gl.constexpr, SCALE_ON_Q: gl.constexpr,
+    GUARD_HI=262144.0,
+):
+    """Run the fixed-origin pass with inline online replay on guard miss.
+
+    Keeping the miss replay inline preserves the 439-instruction zero-vadd fixed
+    hot loop at 0 VGPR spills and removes the temporary route-5 deferral state.
+    """
+    miss = v2._attention_pass(
+        Q, K, V,
+        SM_SCALE,
+        L, Out,
+        stride_qz, stride_qh, stride_qm, stride_qk,
+        stride_kz, stride_kh, stride_km, stride_kk,
+        stride_vz, stride_vh, stride_vm, stride_vk,
+        stride_oz, stride_oh, stride_om, stride_ok,
+        HQ, HK, N_CTX, IS_CAUSAL,
+        BLOCK_M, BLOCK_DMODEL, BLOCK_N, SCALE_ON_Q,
+        True,
+        GUARD_HI=GUARD_HI,
+    )
+    if miss:
+        v2._attention_pass(
+            Q, K, V,
+            SM_SCALE,
+            L, Out,
+            stride_qz, stride_qh, stride_qm, stride_qk,
+            stride_kz, stride_kh, stride_km, stride_kk,
+            stride_vz, stride_vh, stride_vm, stride_vk,
+            stride_oz, stride_oh, stride_om, stride_ok,
+            HQ, HK, N_CTX, IS_CAUSAL,
+            BLOCK_M, BLOCK_DMODEL, BLOCK_N, SCALE_ON_Q,
+            False,
+        )
+
+
+@gluon.jit
 def split_attention_pass(
     Q, K, V,
     SM_SCALE: gl.constexpr,
@@ -125,6 +168,7 @@ def split_attention_pass(
     SCALE_ON_Q: gl.constexpr,
     TILE_LOCAL: gl.constexpr,
     HIGH_IN_SECOND_HALF: gl.constexpr,
+    TRACK_TILE: gl.constexpr = False,
 ):
     """Compute the high-amplitude half first, then finish at a fixed zero origin."""
     num_warps: gl.constexpr = gl.num_warps()
@@ -464,6 +508,9 @@ def split_attention_pass(
     # mem2 stages carry the rescale for every later tile, so the DOT1 sc_vec2 is
     # left as just sum+cvt with no branch ahead of the QK mfma.
     acc, l_i = rescale_lazy(acc, l_i, alpha_c)
+    if TRACK_TILE:
+        best_val = gl.full_like(l_i, 0.0)
+        best_idx = gl.full_like(l_i, 0).to(gl.int32)
 
     main_loop_pairs = (block_end - 3 - block_start) // 2
     for pair_idx in tl.range(0, 32):
@@ -473,6 +520,8 @@ def split_attention_pass(
         with warp_pipeline_stage("dot1"):
             qk = gl.zeros([BLOCK_M, BLOCK_N], dtype=gl.float32, layout=mma_layout)
             qk = mfma_cdna4(q_dot, kt_dot, qk)  # dot_qk
+            if TRACK_TILE:
+                l_prev = l_i
             l_i, p_dot = sc_vec2(
                 l_i,
                 score_0, score_1, score_2, score_3,
@@ -483,6 +532,11 @@ def split_attention_pass(
                 SCALE_ON_Q,
                 False,
             )  # VEC2 (sum+cvt; rescale in prior mem2)
+            if TRACK_TILE:
+                cand = (l_i - l_prev) - 1.0
+                take = cand > best_val
+                best_val = gl.where(take, cand, best_val)
+                best_idx = gl.where(take, gl.full_like(best_idx, 0) + physical_key_tile(block_n + 0, HIGH_IN_SECOND_HALF), best_idx)
         cdna4_async.wait_group(WAIT_LOOP - 1)
         with warp_pipeline_stage("mem1"):
             v_dot = cdna4_async.load_shared_relaxed(v_smem.index(0), v_dot_layout)  # LRV
@@ -509,11 +563,15 @@ def split_attention_pass(
             acc, l_i = rescale_lazy(
                 acc, l_i, alpha_c
             )  # rescale for next DOT1, overlapped w/ mem latency
+            if TRACK_TILE:
+                best_val = best_val * alpha_c
 
         # odd tile (block_n+1): LDS slots cur=1, next=0
         with warp_pipeline_stage("dot1"):
             qk = gl.zeros([BLOCK_M, BLOCK_N], dtype=gl.float32, layout=mma_layout)
             qk = mfma_cdna4(q_dot, kt_dot, qk)  # dot_qk
+            if TRACK_TILE:
+                l_prev = l_i
             l_i, p_dot = sc_vec2(
                 l_i,
                 score_0, score_1, score_2, score_3,
@@ -524,6 +582,11 @@ def split_attention_pass(
                 SCALE_ON_Q,
                 False,
             )  # VEC2 (sum+cvt; rescale in prior mem2)
+            if TRACK_TILE:
+                cand = (l_i - l_prev) - 1.0
+                take = cand > best_val
+                best_val = gl.where(take, cand, best_val)
+                best_idx = gl.where(take, gl.full_like(best_idx, 0) + physical_key_tile(block_n + 1, HIGH_IN_SECOND_HALF), best_idx)
         cdna4_async.wait_group(WAIT_LOOP - 1)
         with warp_pipeline_stage("mem1"):
             v_dot = cdna4_async.load_shared_relaxed(v_smem.index(1), v_dot_layout)  # LRV
@@ -550,6 +613,8 @@ def split_attention_pass(
             acc, l_i = rescale_lazy(
                 acc, l_i, alpha_c
             )  # rescale for next DOT1, overlapped w/ mem latency
+            if TRACK_TILE:
+                best_val = best_val * alpha_c
 
     # Rebase the accumulated high-half numerator and denominator to the low half's zero origin.
     high_sum = l_i
@@ -557,6 +622,11 @@ def split_attention_pass(
     scale_to_zero = gl.exp2(m_run)
     high_sum = high_sum * scale_to_zero
     acc = acc * scale_to_zero[:, None]
+    if TRACK_TILE:
+        hi_flag = best_val * scale_to_zero > 0.15 * high_sum
+        hi_row = start_m * BLOCK_M + gl.arange(0, BLOCK_M, layout=mma_m_layout)
+        tile_slot = L + 32 * HQ * N_CTX + ((off_z * HQ + off_h_q) * N_CTX + hi_row).to(gl.int64)
+        gl.store(tile_slot, gl.where(hi_flag, best_idx, -1).to(gl.float32))
     m_run = gl.full_like(m_run, 0.0)
     score_0, score_1, score_2, score_3 = sc_vec1_exp(qk, m_run, qk_scale, SCALE_ON_Q)
     for pair_idx in tl.range(32, main_loop_pairs):
@@ -825,6 +895,87 @@ def fallback(
         )
 
 
+@gluon.jit
+def fallback_inline_miss(
+    Q, K, V,
+    SM_SCALE: gl.constexpr,
+    L, Out, Flags,
+    stride_qz, stride_qh, stride_qm, stride_qk,
+    stride_kz, stride_kh, stride_kn, stride_kk,
+    stride_vz, stride_vh, stride_vk, stride_vn,
+    stride_oz, stride_oh, stride_om, stride_on,
+    HQ: gl.constexpr,
+    HK: gl.constexpr,
+    N_CTX: gl.constexpr,
+    IS_CAUSAL: gl.constexpr,
+    BLOCK_M: gl.constexpr,
+    BLOCK_DMODEL: gl.constexpr,
+    BLOCK_N: gl.constexpr,
+    SCALE_ON_Q: gl.constexpr = True,
+):
+    ptr = Flags + (gl.program_id(2) * HQ + remap_xcd(gl.program_id(0), HQ)) * 32 + gl.program_id(1)
+    route = gl.load(ptr)
+    if (route == 2) | (route == 3):
+        v2._attention_pass(
+            Q, K, V,
+            SM_SCALE,
+            L, Out,
+            stride_qz, stride_qh, stride_qm, stride_qk,
+            stride_kz, stride_kh, stride_kn, stride_kk,
+            stride_vz, stride_vh, stride_vk, stride_vn,
+            stride_oz, stride_oh, stride_om, stride_on,
+            HQ, HK, N_CTX, IS_CAUSAL,
+            BLOCK_M, BLOCK_DMODEL, BLOCK_N, SCALE_ON_Q,
+            False, USE_REGISTER_Q=True,
+        )
+
+
+@gluon.jit
+def fallback_route2_rotated(
+    Q, K, V,
+    SM_SCALE: gl.constexpr,
+    L, Out, Flags,
+    stride_qz, stride_qh, stride_qm, stride_qk,
+    stride_kz, stride_kh, stride_kn, stride_kk,
+    stride_vz, stride_vh, stride_vk, stride_vn,
+    stride_oz, stride_oh, stride_om, stride_on,
+    HQ: gl.constexpr,
+    HK: gl.constexpr,
+    N_CTX: gl.constexpr,
+    IS_CAUSAL: gl.constexpr,
+    BLOCK_M: gl.constexpr,
+    BLOCK_DMODEL: gl.constexpr,
+    BLOCK_N: gl.constexpr,
+    SCALE_ON_Q: gl.constexpr = True,
+):
+    # Rotate logical heads across XCDs by batch to balance head-skewed route-2 fallback work.
+    # Route-3 (split-pass guard misses) are handled by compensated fine_fallback_route3 in v6.
+    head = gl.program_id(0)
+    target = (head + gl.program_id(2)) % HQ
+    delta = (target - head).to(gl.int64)
+    Q += delta * stride_qh
+    K += delta * stride_kh
+    V += delta * stride_vh
+    Out += delta * stride_oh
+    L += delta * N_CTX
+    Flags += delta * (N_CTX // BLOCK_M)
+    ptr = Flags + (gl.program_id(2) * HQ + remap_xcd(gl.program_id(0), HQ)) * 32 + gl.program_id(1)
+    route = gl.load(ptr)
+    if route == 2:
+        v2._attention_pass(
+            Q, K, V,
+            SM_SCALE,
+            L, Out,
+            stride_qz, stride_qh, stride_qm, stride_qk,
+            stride_kz, stride_kh, stride_kn, stride_kk,
+            stride_vz, stride_vh, stride_vk, stride_vn,
+            stride_oz, stride_oh, stride_om, stride_on,
+            HQ, HK, N_CTX, IS_CAUSAL,
+            BLOCK_M, BLOCK_DMODEL, BLOCK_N, SCALE_ON_Q,
+            False, USE_REGISTER_Q=True,
+        )
+
+
 def _specialized(q, k, v, o, metadata, scale_on_q):
     return (
         scale_on_q
@@ -846,8 +997,8 @@ def _sync_small_gqa(q, k, v, o, metadata):
     )
 
 
-def _split_steps(probe, stress):
-    return ((probe, (8, 32, 32)), (stress, (16, 16, 33)), (fallback, (8, 32, 32)))
+def _split_steps(probe, stress, fallback_fn=fallback):
+    return ((probe, (8, 32, 32)), (stress, (16, 16, 33)), (fallback_fn, (8, 32, 32)))
 
 
 def _args(q, k, v, o, metadata, lse, flags=None):
@@ -878,7 +1029,7 @@ def _options():
     return dict(num_warps=8, waves_per_eu=2, llvm_fn_attrs=(("amdgpu-agpr-alloc", "0,0"),))
 
 
-def launch_split(q, k, v, o, lse, flags, metadata, probe, stress):
+def launch_split(q, k, v, o, lse, flags, metadata, probe, stress, fallback_fn=fallback):
     if not _specialized(q, k, v, o, metadata, True):
         raise ValueError("launch_into requires non-causal BF16 B32 H8 S8192 D128 with the default scale")
     for workspace, dtype, size in ((lse, torch.float32, 32 * 8 * 8192), (flags, torch.int32, 8192)):
@@ -888,7 +1039,7 @@ def launch_split(q, k, v, o, lse, flags, metadata, probe, stress):
     args = _args(q, k, v, o, metadata, lse, flags)
     return tuple(
         fn[grid](*args, **_config(8, 8, 8192, 128, True), **_options())
-        for fn, grid in _split_steps(probe, stress)
+        for fn, grid in _split_steps(probe, stress, fallback_fn=fallback_fn)
     )
 
 
@@ -908,7 +1059,7 @@ def run_attention(q, k, v, o, metadata, scale_on_q, launch_into):
         v2.run_gluon_attention(q, k, v, o, metadata, scale_on_q=scale_on_q)
 
 
-def prepare_attention_sets(sets, scale_on_q, probe, stress):
+def prepare_attention_sets(sets, scale_on_q, probe, stress, fallback_fn=fallback):
     """Pre-bind all dispatches and keep each rotating set's LSE and flags alive."""
     from prepared_kernel import PreparedKernel
 
@@ -917,7 +1068,7 @@ def prepare_attention_sets(sets, scale_on_q, probe, stress):
     cfg = _config(hq, hk, md.max_seqlens_q, dim, scale_on_q)
     split = _specialized(q, k, v, o, md, scale_on_q)
     if split:
-        steps = _split_steps(probe, stress)
+        steps = _split_steps(probe, stress, fallback_fn=fallback_fn)
     else:
         cfg["SYNC_LDS"] = _sync_small_gqa(q, k, v, o, md)
         steps = ((v2.gluon_attn_fwd.fn, (hq, triton.cdiv(md.max_seqlens_q, 256), batch)),)

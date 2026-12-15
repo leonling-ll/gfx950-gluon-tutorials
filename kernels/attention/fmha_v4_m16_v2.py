@@ -288,6 +288,7 @@ def _attention_pass(
     FIXED: gl.constexpr,
     SYNC_LDS: gl.constexpr = False,
     USE_REGISTER_Q: gl.constexpr = False,
+    GUARD_HI=262144.0,
 ):
     """
     Gluon FMHA forward kernel (AMD CDNA4 / gfx950).
@@ -820,7 +821,7 @@ def _attention_pass(
         # Each unnormalized probability is bounded by its row sum. Replay the
         # entire workgroup before storing if any row leaves the chosen range.
         finite_pv = gl.min((gl.abs(acc) <= 3.4028234663852886e38).to(gl.int32), axis=1) != 0
-        unsafe = ~((l_i >= 0.0009765625) & (l_i <= 262144.) & finite_pv)
+        unsafe = ~((l_i >= 0.0009765625) & (l_i <= GUARD_HI) & finite_pv)
         replay = gl.max(unsafe.to(gl.int32), axis=0) != 0
     else:
         replay = False
