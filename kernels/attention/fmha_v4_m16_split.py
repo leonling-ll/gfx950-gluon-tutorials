@@ -169,6 +169,7 @@ def split_attention_pass(
     TILE_LOCAL: gl.constexpr,
     HIGH_IN_SECOND_HALF: gl.constexpr,
     TRACK_TILE: gl.constexpr = False,
+    COMPACT_LOW_SUM: gl.constexpr = False,
 ):
     """Compute the high-amplitude half first, then finish at a fixed zero origin."""
     num_warps: gl.constexpr = gl.num_warps()
@@ -618,7 +619,7 @@ def split_attention_pass(
 
     # Rebase the accumulated high-half numerator and denominator to the low half's zero origin.
     high_sum = l_i
-    low_sum = local_row_sums(gl.full_like(qk, 0.0))
+    low_sum = local_row_sums(gl.full_like(qk, 0.0), COMPACT_LOW_SUM)
     scale_to_zero = gl.exp2(m_run)
     high_sum = high_sum * scale_to_zero
     acc = acc * scale_to_zero[:, None]
@@ -645,6 +646,7 @@ def split_attention_pass(
                 qk_scale,
                 SCALE_ON_Q,
                 True,
+                COMPACT_LOW_SUM,
             )  # VEC2 (sum+cvt; rescale in prior mem2)
         cdna4_async.wait_group(WAIT_LOOP - 1)
         with warp_pipeline_stage("mem1"):
@@ -683,6 +685,7 @@ def split_attention_pass(
                 qk_scale,
                 SCALE_ON_Q,
                 True,
+                COMPACT_LOW_SUM,
             )  # VEC2 (sum+cvt; rescale in prior mem2)
         cdna4_async.wait_group(WAIT_LOOP - 1)
         with warp_pipeline_stage("mem1"):
@@ -725,6 +728,7 @@ def split_attention_pass(
                 qk_scale,
                 SCALE_ON_Q,
                 True,
+                COMPACT_LOW_SUM,
             )  # VEC2
         cdna4_async.wait_group(WAIT_LOOP - 1)
         with warp_pipeline_stage("mem1"):
@@ -779,6 +783,7 @@ def split_attention_pass(
         qk_scale,
         SCALE_ON_Q,
         True,
+        COMPACT_LOW_SUM,
     )  # VEC2[n-3] (rescale done in loop's last mem2)
     acc = mfma_cdna4(p_dot, v_dot, acc)  # dot_pv[n-3]
     score_0, score_1, score_2, score_3 = sc_vec1_exp(
@@ -810,6 +815,7 @@ def split_attention_pass(
         qk_scale,
         SCALE_ON_Q,
         True,
+        COMPACT_LOW_SUM,
     )  # VEC2[n-2]
     acc = mfma_cdna4(p_dot, v_dot, acc)  # dot_pv[n-2]
     score_0, score_1, score_2, score_3 = sc_vec1_exp(
@@ -828,6 +834,7 @@ def split_attention_pass(
         qk_scale,
         SCALE_ON_Q,
         True,
+        COMPACT_LOW_SUM,
     )  # VEC2[n-1]
     acc = mfma_cdna4(p_dot, v_dot, acc)  # dot_pv[n-1]
 

@@ -188,22 +188,29 @@ def rescale_lazy(acc, l_i, alpha):
 
 
 @gluon.jit
-def local_row_sums(p):
+def local_row_sums(p, COMPACT_SUM: gl.constexpr = False):
     # Sum four columns per partial and defer the remaining 16-way sum to the epilogue.
+    # When COMPACT_SUM is True, fold one more thread-local register axis (axis 3 of
+    # [rows, 4, 2, 2]) so each lane holds 4 VGPRs instead of 8 with zero cross-lane shuffles.
     rows: gl.constexpr = p.shape[0]
     cols: gl.constexpr = p.shape[1]
-    return gl.sum(gl.reshape(p, [rows, cols // 16, 16]), axis=1)
+    s = gl.sum(gl.reshape(p, [rows, cols // 16, 16]), axis=1)
+    if COMPACT_SUM:
+        return gl.reshape(gl.sum(gl.reshape(s, [rows, 4, 2, 2]), axis=3), [rows, 8])
+    else:
+        return s
 
 
 @gluon.jit
 def sc_vec2(l_i, score_0, score_1, score_2, score_3, m_new,
             p_dot_layout: gl.constexpr, out_dtype: gl.constexpr,
-            qk_scale: gl.constexpr, SCALE_ON_Q: gl.constexpr, FIXED: gl.constexpr):
+            qk_scale: gl.constexpr, SCALE_ON_Q: gl.constexpr, FIXED: gl.constexpr,
+            COMPACT_SUM: gl.constexpr = False):
     score_2 = sc_score_exp(score_2, m_new, qk_scale, SCALE_ON_Q)
     score_3 = sc_score_exp(score_3, m_new, qk_scale, SCALE_ON_Q)
     p = _concat_halves(_concat_halves(score_0, score_1), _concat_halves(score_2, score_3))
     if FIXED:
-        l_ij = local_row_sums(p)
+        l_ij = local_row_sums(p, COMPACT_SUM)
     else:
         l_ij = gl.sum(p, axis=1)
     p_dot = gl.convert_layout(p.to(out_dtype), p_dot_layout)
