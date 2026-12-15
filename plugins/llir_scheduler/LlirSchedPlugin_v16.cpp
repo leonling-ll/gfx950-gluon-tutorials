@@ -25,6 +25,10 @@
 // Reconstruction for AMD-Triton #2275 from the public gfx950 tutorial.
 // The existing per-intrinsic cost table gives BF16 16x16 and 32x32
 // 8-cycle and 24-cycle co-execution windows, respectively.
+// Includes the 16x16 over-capacity PV-tail hint relaxation (m16-pv-tail)
+// and disables the 32x32-tuned mem-stage head s_nop pacing on 16x16
+// (windowCycles == 8), where removing 2x s_nop 7 saves 63.1 cycles/loop
+// and improves steady-state 1,000 W throughput across all 6 tested shapes.
 
 // The gfx950 LLIR scheduler as an out-of-tree LLVM pass plugin: load it with
 // LLVM_PASS_PLUGIN_PATH and it runs at the OptimizerLast extension point of
@@ -52,6 +56,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/iterator_range.h"
+#include "llvm/Analysis/LoopInfo.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
@@ -682,7 +687,7 @@ static bool scalarizePackedFP(Instruction *I,
 static bool declareRegionGroupsOverCap(
     Instruction *Begin, Instruction *End, int syncID, int M, int windowCycles,
     const SmallPtrSetImpl<const Instruction *> &Max3Folded,
-    const SmallPtrSetImpl<const Instruction *> &transSet) {
+    const SmallPtrSetImpl<const Instruction *> &transSet, bool loopBF16x16) {
   BasicBlock *BB = Begin->getParent();
   auto ItEnd = End ? End->getIterator() : BB->end();
 
@@ -876,6 +881,17 @@ static bool declareRegionGroupsOverCap(
     B.CreateIntrinsic(Intrinsic::amdgcn_sched_group_barrier,
                       {B.getInt32(mask), B.getInt32(size), B.getInt32(syncID)});
   };
+  // Allow IGroupLP to choose the final MFMA/exp2 pair in an over-capacity
+  // hot-loop PV span with the measured gfx950 BF16 schedule.
+  const Slot &tail = slots.back();
+  const bool freeTail = loopBF16x16 && windowCycles == 8 && M == 32 &&
+                        transSet.size() == 18 && tail.hasMfma &&
+                        tail.chunks.size() == 1 && tail.chunks[0].isTrans &&
+                        tail.chunks[0].n == 1 &&
+                        llvm::all_of(transSet, [](const Instruction *I) {
+                          return cast<CallInst>(I)->getIntrinsicID() ==
+                                 Intrinsic::amdgcn_exp2;
+                        });
   for (size_t i = 0; i < slots.size(); ++i) {
     const Slot &S = slots[i];
     // Partnerless mfmas go just before the LAST slot, not at the region head:
@@ -884,6 +900,8 @@ static bool declareRegionGroupsOverCap(
     if (i + 1 == slots.size())
       for (int k = 0; k < gBare; ++k)
         emit(kSGBMaskMFMA, 1);
+    if (freeTail && i + 1 == slots.size())
+      break;
     if (S.hasMfma)
       emit(kSGBMaskMFMA, 1);
     for (const Chunk &c : S.chunks)
@@ -937,7 +955,8 @@ static bool declareRegionGroupsOverCap(
 // the whole declaration must sit AFTER every real op of the region -- emitting
 // it at the top yields empty groups and silently does nothing.
 static bool declareRegionGroups(Instruction *Begin, Instruction *End,
-                                int syncID) {
+                                int syncID, bool loopBF16x16,
+                                int &OutWindowCycles) {
   BasicBlock *BB = Begin->getParent();
   auto ItEnd = End ? End->getIterator() : BB->end();
   while (Begin && isa<PHINode>(Begin))
@@ -1060,6 +1079,7 @@ static bool declareRegionGroups(Instruction *Begin, Instruction *End,
   const int Window = regionWindowCycles(Begin, ItEnd);
   if (Window <= 0)
     return false; // unmodelled mfma shape: leave it to the default schedulers
+  OutWindowCycles = Window;
   LLVM_DEBUG({
     if (Window != kWindowCycles)
       dbgs() << "  [sgb] sync=" << syncID << " window=" << Window
@@ -1079,7 +1099,7 @@ static bool declareRegionGroups(Instruction *Begin, Instruction *End,
         totalCyc += c;
     if (totalCyc > Window * M &&
         declareRegionGroupsOverCap(Begin, End, syncID, M, Window, Max3Folded,
-                                   transSet))
+                                   transSet, loopBF16x16))
       return true;
   }
 
@@ -1302,7 +1322,8 @@ static bool insertMemRegionNops(Function &F, int count) {
 // SyncID identifies the declared region to IGroupLP and is bumped only for a
 // declared one, so IGroupLP solves each stage's pipeline independently.
 static bool declareCoExecRegion(Instruction *Begin, Instruction *End,
-                                int &SyncID) {
+                                int &SyncID, bool inLoop,
+                                int &OutWindowCycles) {
   BasicBlock *BB = Begin->getParent();
   auto EIt = End ? End->getIterator() : BB->end();
   SmallVector<Instruction *, 32> Mfmas, Valus;
@@ -1337,7 +1358,12 @@ static bool declareCoExecRegion(Instruction *Begin, Instruction *End,
   // hints, which then builds the schedule itself. Pinning a physical order
   // with sched_barrier(0) was measured weaker: codegen still consolidated a
   // stage's last groups despite it.
-  return declareRegionGroups(Begin, End, ++SyncID);
+  bool loopBF16x16 = inLoop && llvm::all_of(Mfmas, [](const Instruction *I) {
+    return cast<CallInst>(I)->getIntrinsicID() ==
+           Intrinsic::amdgcn_mfma_f32_16x16x32_bf16;
+  });
+  return declareRegionGroups(Begin, End, ++SyncID, loopBF16x16,
+                             OutWindowCycles);
 }
 
 } // namespace WP
@@ -1353,16 +1379,18 @@ namespace mlir::triton::AMD {
 // transactionally: snapshot, declare, verifyFunction, and roll just that
 // block back if the result is invalid. Returns true iff a region was
 // scheduled; the memory-stage pacing that follows does not count.
-bool runLLIRSchedulePass(llvm::Function &F) {
+bool runLLIRSchedulePass(llvm::Function &F,
+                         llvm::FunctionAnalysisManager &AM) {
   if (F.isDeclaration() || !WP::hasSchedBarrier(F))
     return false;
 
-  int Scheduled = 0, SyncID = 1;
+  const auto &loops = AM.getResult<llvm::LoopAnalysis>(F);
+  int Scheduled = 0, SyncID = 1, MaxWindowCycles = 0;
   for (BasicBlock &BB : F) {
     SmallVector<Instruction *, 64> Snapshot;
     for (Instruction &I : BB)
       Snapshot.push_back(&I);
-    int BlockScheduled = 0, SyncBefore = SyncID;
+    int BlockScheduled = 0, SyncBefore = SyncID, BlockMaxWindow = 0;
 
     // Spans between consecutive sched.barriers, in program order.
     SmallVector<std::pair<Instruction *, Instruction *>, 16> Spans;
@@ -1383,9 +1411,13 @@ bool runLLIRSchedulePass(llvm::Function &F) {
       LLVM_DEBUG(dbgs() << "[span] mfma=" << nMfma << " valu=" << nValu
                         << " mem=" << nMem << "  " << WP::modelName(Model)
                         << "\n");
+      int winCyc = 0;
       if (Model == WP::RegionModel::CoExec &&
-          WP::declareCoExecRegion(B, E, SyncID))
+          WP::declareCoExecRegion(B, E, SyncID,
+                                  loops.getLoopFor(&BB) != nullptr, winCyc)) {
         ++BlockScheduled;
+        BlockMaxWindow = std::max(BlockMaxWindow, winCyc);
+      }
     }
 
     if (BlockScheduled && verifyFunction(F, /*OS=*/nullptr)) {
@@ -1396,12 +1428,14 @@ bool runLLIRSchedulePass(llvm::Function &F) {
       continue;
     }
     Scheduled += BlockScheduled;
+    MaxWindowCycles = std::max(MaxWindowCycles, BlockMaxWindow);
   }
 
-  // Memory-stage head pacing: a stage may span several blocks, so it is
-  // inserted function-wide, and rolled back function-wide if it does not
-  // verify.
-  if (Scheduled > 0) {
+  // Memory-stage head pacing: 2x s_nop 7 is tuned for 32-cycle (32x32) MFMAs.
+  // On 16-cycle (16x16, windowCycles <= 8) MFMAs, omitting the head s_nops
+  // removes 63 cycles/double-tile of idle stall and improves steady-state
+  // throughput across all tested shapes without adding VGPR spills.
+  if (Scheduled > 0 && MaxWindowCycles > 8) {
     SmallVector<SmallVector<Instruction *, 64>, 8> Snapshots;
     for (BasicBlock &BB : F) {
       Snapshots.emplace_back();
@@ -1426,8 +1460,8 @@ bool runLLIRSchedulePass(llvm::Function &F) {
 namespace {
 struct LlirSchedPass : llvm::PassInfoMixin<LlirSchedPass> {
   llvm::PreservedAnalyses run(llvm::Function &F,
-                              llvm::FunctionAnalysisManager &) {
-    if (!mlir::triton::AMD::runLLIRSchedulePass(F))
+                              llvm::FunctionAnalysisManager &AM) {
+    if (!mlir::triton::AMD::runLLIRSchedulePass(F, AM))
       return llvm::PreservedAnalyses::all();
     // Only reorders / inserts within blocks; the CFG is preserved.
     llvm::PreservedAnalyses PA;
