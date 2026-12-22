@@ -2,14 +2,6 @@
 FMHA v4 m16 v8: self-contained, shape-general, zero-spill 16x16 CDNA4 (gfx950)
 Flash Multi-Head Attention forward kernel.
 
-This is a clean, single-file refactor of ``fmha_v4_m16_v7.py`` modeled after
-``fmha_v4.py``. It removes all cross-version imports (``fmha_v4_m16_v2``,
-``fmha_v4_m16_split``) and generalizes every hardcoded shape/grid constant
-(B=32, H=8, S=8192, default scale, MHA-only) so the same 5-stage adaptive
-pipeline handles arbitrary ``(B, HQ, HK, N_CTX, D=128)`` inputs with dynamic
-grids, GQA support, and arbitrary ``sm_scale`` while preserving 0 VGPR spills
-(0 B private memory) and parity with v7.
-
 Architecture Overview
 ---------------------
 The kernel uses 16x16x32 BF16 MFMA (CDNA4) with a rotated 4-cluster warp
