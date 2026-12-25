@@ -158,6 +158,10 @@ TF₁₆ / TF₃₂ = (U · C_eff,32 / C_eff,16)^(1/α) · ρ_C^(−1)
 - **At Fmax** (small grids, short sequences): `Fmax/f₃₂ → 1`, so 16×16 needs ρ_C < 1. With a third
   less VALU room per MFMA this is out of reach, and 32×32 wins.
 
+![16x16 vs 32x32 decision diagram with measured milestones](images/m16_power/conclusion_boundary.svg)
+
+*Figure 1. Measured 16×16 kernels on bg-1w300 (1,000 W) against the boundary of (2.6). Green: 16×16 wins under the cap (ρ_C < ρ_C★ ≈ 1.19–1.26). Earlier 16×16 kernels (v2, v7, the November online rebuild) are kept as reference points; see §10.*
+
 ### 2.4 Charge versus cycles: the leverage of `Q_tot`
 
 Write `C_eff = Q_tot / C_WG`, where `Q_tot` is the total switched charge of one workgroup and `C_WG` its cycles. At a
@@ -189,6 +193,10 @@ leverage of charge over cycles = (1/α) / (1 − 1/α) = 1 / (α − 1)         
   - The split broke 13 MFMA C/D chains, added 16 VALU per 2 tiles and caused 12 spills.
   - The result was −0.74% TFLOPS.
 
+![Voltage vs clock, m16_v10 vs M32, break-even lines and leverage](images/m16_power/coexec_voltage_alpha.png)
+
+*Figure 2. Measured on bg-1w300 and gbt350 at 1,000 W. (1) Rail voltage against clock over the capped band; the slopes give α = 1.43 and 1.59 (§2.1). (2) S8192 TFLOPS of M32 and m16_v10 on both machines. (3) Break-even line of (2.10): above it a cycle cut does not pay for the added charge; v6_sym_b1 is the example above, v6_nop0 (two `s_nop 7` removed) a pure cycle cut. (4) Leverage 1/(α−1) against α.*
+
 **Monotonic rule.** At fixed XCD power, maximizing TFLOPS ⇔ minimizing
 
 ```
@@ -209,6 +217,10 @@ To turn (2.10) into a per-instruction rule, start from two measured facts:
 - (b) Under PPT the clock depends only on the charge per cycle: `f = F(ρ)`, `ρ = Q̂ / C`, and locally
   `F ∝ ρ^(−1/α)`. Across all probe types and mixes, 121 points fall on one curve: 2.4% rms on
   bg-1w300 and 2.2%–3.0% on the 8 gbt350 cards.
+
+![Clock against activity density on bg-1w300](images/m16_power/be_collapse.png)
+
+*Figure 3. bg-1w300: clock of the slowest XCD against charge per cycle ρ = Q̂/C. Blue: `v_fma` count × `s_nop` grid; orange: the other probe types; dashed: fit with α = 1.43. All probe types fall on one curve, which is fact (b).*
 
 Charge bookkeeping per wave and iteration, normalized so that 4 MFMAs = 1:
 
@@ -248,10 +260,18 @@ Measured τ, in exposed idle cycles per instruction (wave64, 256 CUs, random dat
 | `s_mul_i32` (SALU) | ≈ 0 | ≈ 0 | ≈ 0 |
 | `v_mfma_f32_32x32x16_bf16` | 100% | 40 | 31 |
 
+![tau per instruction type on every card](images/m16_power/be_tau_cards.png)
+
+*Figure 4. τ per instruction type on every card. Filled: model fit; open: model-free (`v_fma` only). Right: τ of one MFMA, charge only; the dashed line marks its 32 issue cycles, which a removed critical-path MFMA saves on top.*
+
 There is a model-free check. On bg-1w300, place each hidden-`v_fma` point on the pure-idle-cycle
 curve at equal TFLOPS. This gives 3.9 cycles per `v_fma` (2.7–4.1 on gbt350), about 0.9 above the fit.
 One hidden `v_fma` per MFMA adds no cycles yet costs −3.8% TFLOPS, as much as 15 exposed idle cycles
 per iteration.
+
+![Hidden VALU placed on the idle-cycle curve at equal TFLOPS](images/m16_power/be_iso.png)
+
+*Figure 5. bg-1w300. Each arrow is the number of exposed idle cycles that costs the same TFLOPS as the hidden VALUs: the model-free τ.*
 
 **τ also holds at the current limit.** Same kernels, run on MI355X at 1,400 W with VDD3 at 300 A
 (current limit) and on bg-1w300 at 1,000 W (power limit). The τ values are model-free: each one is
@@ -287,6 +307,10 @@ Counting cycles alone picks the wrong schedule in a third of the 3%–10% cases.
 | 8 hidden `v_fma`/iter (+3% cycles): TFLOPS change | −3.1% | −2.9% | −7.9% | −7.9% | −8.7% |
 | Expected from cycles alone | −3.0% | −2.9% | −3.3% | −3.1% | −3.0% |
 
+![Cost of hidden VALU against active CUs](images/m16_power/be_regime.png)
+
+*Figure 6. bg-1w300. Solid: measured; dashed: what the added cycles alone predict; shaded: PowerCap active. Below the cap hidden work costs only its cycles.*
+
 **Low-toggle data hides the cap.** With identical operands the same pure-MFMA loop runs at 2,030 MHz /
 2,116 TF on bg-1w300. With random operands it runs at 1,296 MHz / 1,354 TF. Microbenchmarks must use
 random data.
@@ -314,6 +338,10 @@ N* = (P_limit − P₀) / p                                      (2.14)
 `P_limit` is 1,000 W on MI350X. On MI355X it is ≈ 1,265 W, roughly the board power at which VDD3
 reaches 300 A, which is a working value, not a constant. m16_v10 needs 27% less power per CU than
 M32, so it reaches the limit about 40 CUs later. Below `N*`, count cycles only.
+
+![Board power and mean XCD clock against busy CUs on MI350X and MI355X](images/m16_power/onset_power_vs_cu.svg)
+
+*Figure 7. Board power and mean XCD clock against busy CUs, S2048, MI350X (gbt350 GPU 3, 1,000 W) and MI355X (m01-29 GPU 1, 1,400 W). Power is a straight line until the limit; the clock falls after `N*`.*
 
 **Break-even fill.** Let `r = N₁₆/N₃₂` (cycles) and k the exponent from §2.2. While 16×16 is still at
 Fmax and M32 is capped, the clock ratio is `(N_busy / N*)^k`, so 16×16 starts to win at
@@ -376,6 +404,10 @@ earlier 16×16 kernels (v1 already had all three). Two things are new:
 | **Check range `2⁻⁶⁰ … FLT_MAX`** (bf16 range), so no probe is needed | every bf16 workgroup takes the zero-origin pass | **new** |
 | **Row sum on the MFMA** | `l = P · ones`, 4 extra MFMAs per tile, no VALU adds | **new** |
 | Prologue barrier | fixes a K-slot race at N = 256/320/384 | **new** |
+
+![One K/V tile in fmha_v4 and in m16_v10, stage by stage](images/m16_power/v10_tile_stages.svg)
+
+*Figure 8. One K/V tile in fmha_v4 (M32) and in m16_v10, stage by stage, colored by where each step comes from.*
 
 ### 3.2 Work split and layouts
 
@@ -548,6 +580,10 @@ Main-loop instruction mix (per wave, per 2 tiles, from the compiled code):
 v7 and v8 sampled 64 × 32 scores per workgroup and left their fast path when one was above 18.1 (log2),
 because their fast pass accepted row sums only up to 2¹⁸. v10 stays on the fast path up to the bf16
 range.
+
+![v7/v8 predict from a sample and pick a path; v10 runs one fast pass and checks](images/m16_power/v10_vs_v7_v8.svg)
+
+*Figure 9. v7 / v8 predict from a sample of scores and then pick a path (fixed origin, split or online, plus repair dispatches). v10 runs the zero-origin pass for every workgroup and checks the real row sums once.*
 
 | gbt350 GPU 3, 1,000 W | M32 | m16_v7 | m16_v10 | v10 vs. v7 |
 |---|---|---|---|---|
@@ -758,6 +794,10 @@ grids. The power row of §2.2 applies.
     explains about 0.05 of the 0.16 gap.
   - The rest comes from a steeper V-f slope on gbt350, whose cause is unknown.
 
+![Voltage vs clock per card, and voltage at 1,400 MHz vs idle power](images/m16_power/vf_cards.png)
+
+*Figure 10. Left: measured GFX voltage against clock, bg-1w300 and the 8 gbt350 cards. Right: the same cards at 1,400 MHz against idle board power (one idle reading per card).*
+
 ---
 
 ## 8. Pricing instructions, traffic and spills under the cap
@@ -792,6 +832,14 @@ CUs, at Fmax, so these are pure cycle effects.
 - Hiding removes the cycles, not the charge. In a deep cap, a hidden `v_fma` still costs
   τ/(τ+4) ≈ 40% of an exposed one (§2.5).
 
+![Hidden VALU at constant cycles lowers clock and TFLOPS](images/m16_power/coexec_exp1.png)
+
+*Figure 11. Exp. 1: K hidden `v_fma_f32` per MFMA at ~constant cycles, 1,000 W cap, near-constant operands (so the clock starts near Fmax). bg-1w300 (one run) and gbt350 (median of 8 cards, band = min–max), same binary. No cycles are added, yet clock and TFLOPS fall as hidden VALUs are added (−20% to −23% TFLOPS at K = 6 on 512×4).*
+
+![Same VALU moved from the MFMA shadow onto the critical path](images/m16_power/coexec_exp2.png)
+
+*Figure 12. Exp. 2: 4 MFMA + 24 VALU fixed, M of the 6 VALU per MFMA moved from the MFMA shadow onto the critical path. Moving them adds cycles and raises the clock; with 256×8 ping-pong, TFLOPS barely changes until the last step (M = 6). The 512×4 series zigzags, so this test is weak; the pure `s_nop` series of §2.5 is the clean one.*
+
 ### 8.2 Spills and off-XCD traffic
 
 Synthetic kernel already on the 1,000 W cap, pushed from 0 to many spills (model in §2.7). The
@@ -803,6 +851,18 @@ results are the same on bg-1w300 and all 8 gbt350 cards.
 | scratch that leaves the XCD | 46%–60% | 38%–45% | 5%–13% |
 | AGPR copies | ~55% | 0 | ~45% |
 | hidden traffic that misses L2 | 5%–15% | 75%–100% | 7%–21% |
+
+![Spill sweep: TFLOPS, power by domain, split](images/m16_power/spill_sweep.png)
+
+*Figure 13. (a) TFLOPS against live values. Scratch spills collapse throughput both capped and uncapped (latency), while AGPR copies cost ≤ 6%. (b) Power by domain at 256 CUs: the socket stays at the cap; once scratch bytes leave the XCD (≥ 144 B/lane), AID and HBM take 150–340 W from the XCDs, yet the clock (numbers on top) rises, because stalls dilute the MFMA activity. (c) Split of Δ ln TFLOPS per point. Dots: measured; diamonds: predicted with no fitted parameter.*
+
+![Hidden memory traffic: L2 hit vs miss](images/m16_power/spill_traffic.png)
+
+*Figure 14. (a) Throughput against hidden 256-B memory ops per wave-iteration. Capped, L2-missing traffic costs 5%–60%; the same 1 GB-ring traffic uncapped (64 CUs, dashed) costs almost nothing until the memory system backs up. (b) Split: L2-hit traffic pays latency and XCD charge only; L2-missing traffic is dominated by the uncore steal. (c) For points with little cycle change, the slowest-XCD clock follows the XCD budget with slope 1/α.*
+
+![Spill results on 8 gbt350 cards vs bg-1w300](images/m16_power/spill_cards.png)
+
+*Figure 15. (a) TFLOPS relative to no spill against live values, 256 CUs capped: the 8 gbt350 curves (orange) lie on the bg-1w300 curve (blue). (b) Split of Δ ln TFLOPS per level; left bar bg-1w300, right hatched bar gbt350 median; the error bar on the measured dot spans the 8 cards. (c) Hidden 256-B memory ops per wave-iteration: traffic that misses L2 (1 GB ring, solid) costs the same on every card; L2 hits (dashed) cost little.*
 
 - **0.5 scratch op per wave-iteration already costs −8.1%.** That is one load and one store per
   16 MFMAs. Register count alone is free: 250–256 VGPRs without loop spills cost 0%.
@@ -821,6 +881,10 @@ results are the same on bg-1w300 and all 8 gbt350 cards.
   | LDS | `ds_read_b128` τ 6.4, plus a write |
   | scratch op in L2 | 110–230 |
   | scratch op that leaves L2 | 230–390 |
+
+![Price ladder of instruction and spill placements](images/m16_power/spill_ladder.png)
+
+*Figure 16. Price of each placement. The power part (solid) is paid even when the latency is hidden; the hatched part is the exposed cycles measured in this code. Compute and LDS rows are τ from §2.5; spill and memory rows come from the spill study (base C₀ = 290 cycles, 2 waves/SIMD; 146 cycles, 1 wave/SIMD for AGPR copies).*
 
 ### 8.3 Scheduling rules that follow
 
@@ -878,6 +942,7 @@ history:
 | `fmha_v4_m16_v7.py` | zero-spill compact queue, 5 dispatches, 16 MiB workspace | 8f1273d |
 | `fmha_v4_m16_v8.py` | self-contained general v7 | 29e49dd, 30d501b |
 | `fmha_v4_m16_v8_opt.py`, `fmha_v4_m16_v9.py` | v8 tuning and the single-kernel r1–r3 rewrites that led to v10 | d2a79d4 |
+| `fmha_v4_m32_v1.py`, `fmha_v4_m32_v2.py` | 32×32 ports of the v7 design (probe, split Stress pass, repair dispatches); superseded by `fmha_v4_m32_v3.py` (§6) | 29e49dd |
 
 The full investigation, including the bilingual write-up, figures and raw data, lives outside this
 repository with the #2275 working files (`fmha-scheduling.html` and its evidence folders).

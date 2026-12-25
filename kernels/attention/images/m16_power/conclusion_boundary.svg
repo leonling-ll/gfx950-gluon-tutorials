@@ -1,0 +1,73 @@
+<svg width="920" height="300" font-family="Helvetica, Arial, sans-serif" viewBox="0 0 920 300" role="img" aria-label="Unified 16x16 versus 32x32 decision phase diagram across cycle ratio and power regime" xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="#fffefa"/>
+  <rect width="920" height="300" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="20" y="28" font-size="14" font-weight="700" fill="#0f172a">Unified 16x16 vs. 32x32 Decision Phase Diagram (Empirical Milestones on bg-1w300 1,000 W)</text>
+  <text x="20" y="46" font-size="11" fill="#64748b">Horizontal axis: effective cycle ratio rho_C = C_tot,16 / C_tot,32 · Shaded green = 16x16 wins under PowerCap</text>
+
+  <!-- Regions: x from 70 (rho=0.95) to 870 (rho=1.40), scale = 800 / 0.45 = 1777.8 px per unit -->
+  <!-- rho=1.00 -> 158.9, rho=1.10 -> 336.7, rho=1.20 -> 514.4, rho=1.24 -> 585.6, rho=1.30 -> 692.2, rho=1.35 -> 781.1 -->
+  <rect x="70" y="64" width="515.6" height="176" fill="#ecfdf5" opacity="0.85"/>
+  <rect x="585.6" y="64" width="284.4" height="176" fill="#fef2f2" opacity="0.75"/>
+
+  <!-- Uncapped boundary at rho = 1.00 -->
+  <line x1="158.9" y1="64" x2="158.9" y2="242" stroke="#475569" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <text x="158.9" y="79" font-size="10" font-weight="700" fill="#334155" text-anchor="middle">Uncapped BE (1.00)</text>
+
+  <!-- PowerCap boundary band 1.19..1.26 (x=496.7 .. 621.1), nominal 1.24 (585.6) -->
+  <rect x="496.7" y="64" width="124.4" height="176" fill="#fef3c7" opacity="0.45"/>
+  <line x1="585.6" y1="64" x2="585.6" y2="242" stroke="#b45309" stroke-width="2.2" stroke-dasharray="6 4"/>
+  <rect x="506" y="66" width="160" height="18" rx="3" fill="#fef3c7" stroke="#f59e0b"/>
+  <text x="586" y="79" font-size="10.5" font-weight="700" fill="#92400e" text-anchor="middle">PowerCap rho_C* ≈ 1.19–1.26</text>
+
+  <!-- Region labels -->
+  <text x="320" y="232" font-size="11.5" font-weight="700" fill="#065f46" text-anchor="middle">16x16 WINS (PowerCap clock covers extra cycles)</text>
+  <text x="746" y="232" font-size="11.5" font-weight="700" fill="#991b1b" text-anchor="middle">32x32 WINS (cycle cost exceeds clock gain)</text>
+
+  <!-- Points -->
+  <!-- v7 Normal: rho=1.070 -> x=283.3, y=110 -->
+  <circle cx="283.3" cy="110" r="6.5" fill="#0f766e" stroke="#ffffff" stroke-width="2"/>
+  <text x="283.3" y="98" font-size="10.5" font-weight="700" fill="#0f766e" text-anchor="middle">v7 Normal (1.07 · +11.9%)</text>
+
+  <!-- m16_v10: Stress rho=1.01 -> x=176.7, Normal rho=1.06 -> x=265.6 -->
+  <circle cx="176.7" cy="128" r="6.5" fill="#4338ca" stroke="#ffffff" stroke-width="2"/>
+  <text x="187" y="131.5" font-size="10.5" font-weight="700" fill="#4338ca">v10 Stress (+17.0%)</text>
+  <circle cx="265.6" cy="188" r="6.5" fill="#4338ca" stroke="#ffffff" stroke-width="2"/>
+  <text x="276" y="192" font-size="10.5" font-weight="700" fill="#4338ca">v10 Normal (1.06 · +15.6%)</text>
+
+  <!-- v7 Qwen L0: rho=1.085 -> x=310.0, y=148 -->
+  <circle cx="310.0" cy="148" r="6" fill="#0d9488" stroke="#ffffff" stroke-width="2"/>
+  <text x="310.0" y="168" font-size="10" font-weight="600" fill="#0f766e" text-anchor="middle">v7 Qwen L0 (+10.5%)</text>
+
+  <!-- v6 -> v7 Qwen L1 arrow: v6 effective U-penalized ~1.25 -> v7 ~1.18 -->
+  <circle cx="603" cy="128" r="5" fill="#94a3b8" stroke="#475569" stroke-width="1.5"/>
+  <text x="646" y="122" font-size="9.8" fill="#475569">v6 Qwen L1 (-0.85%, U↓)</text>
+  <path d="M597 128 H488" stroke="#4338ca" stroke-width="2" fill="none"/>
+  <polygon points="488,123 478,128 488,133" fill="#4338ca"/>
+  <circle cx="472" cy="128" r="6.5" fill="#4338ca" stroke="#ffffff" stroke-width="2"/>
+  <text x="454" y="114" font-size="10.5" font-weight="700" fill="#4338ca" text-anchor="middle">v7 Qwen L1 (+2.02%)</text>
+
+  <!-- v7 Stress: rho=1.22 -> x=550.0, y=184 -->
+  <circle cx="550.0" cy="184" r="6.5" fill="#d97706" stroke="#ffffff" stroke-width="2"/>
+  <text x="518" y="205" font-size="10.5" font-weight="700" fill="#b45309" text-anchor="middle">v7 Stress (1.22 · +0.55%)</text>
+
+  <!-- v2 Stress: rho=1.288 -> x=670.9, y=184 -->
+  <circle cx="670.9" cy="184" r="6" fill="#ef4444" stroke="#ffffff" stroke-width="2"/>
+  <text x="698" y="205" font-size="10" font-weight="600" fill="#b91c1c" text-anchor="middle">v2 Stress (1.29 · -2.3%)</text>
+
+  <!-- Nov online: rho=1.349 -> x=779.3, y=150 -->
+  <circle cx="779.3" cy="150" r="6" fill="#dc2626" stroke="#ffffff" stroke-width="2"/>
+  <text x="779.3" y="138" font-size="10" font-weight="700" fill="#dc2626" text-anchor="middle">Nov online (1.35 · -4.8%)</text>
+
+  <!-- Small grid S320 callout -->
+  <rect x="82" y="168" width="166" height="44" rx="5" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="165" y="185" font-size="10" font-weight="700" fill="#334155" text-anchor="middle">Uncapped / Small Grid</text>
+  <text x="165" y="201" font-size="9.5" fill="#dc2626" text-anchor="middle" font-family="IBM Plex Mono, monospace">S320: 32x32 12.5 vs 17.7 us</text>
+
+  <!-- Axis -->
+  <line x1="70" y1="242" x2="870" y2="242" stroke="#64748b" stroke-width="1.2"/>
+  <text x="158.9" y="260" font-size="10" fill="#475569" text-anchor="middle" font-family="IBM Plex Mono, monospace">1.00</text>
+  <text x="336.7" y="260" font-size="10" fill="#475569" text-anchor="middle" font-family="IBM Plex Mono, monospace">1.10</text>
+  <text x="514.4" y="260" font-size="10" fill="#475569" text-anchor="middle" font-family="IBM Plex Mono, monospace">1.20</text>
+  <text x="692.2" y="260" font-size="10" fill="#475569" text-anchor="middle" font-family="IBM Plex Mono, monospace">1.30</text>
+  <text x="870.0" y="260" font-size="10" fill="#475569" text-anchor="middle" font-family="IBM Plex Mono, monospace">1.40</text>
+  <text x="470" y="284" font-size="11" font-weight="600" fill="#334155" text-anchor="middle">End-to-End Effective Cycle Ratio  rho_C = C_tot,16 / C_tot,32</text>
+</svg>
