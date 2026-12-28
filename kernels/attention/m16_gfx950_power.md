@@ -511,7 +511,7 @@ if sum(!row_ok) > 0:                                        # one CTA-wide reduc
   - Built with `libLlirSched_v16.so` or with no plugin, no wrong row was seen, but the 39–41 invalid
     instructions are still in the binary.
   - The zero-origin pass has none of them, so the bf16 results in this document are not affected.
-  - m32_v3 and `fmha_v4.py` have none either. `fmha_v5.py` (branch `leon/fmha_v5`) is this kernel with
+  - m32_v3 and `fmha_v4.py` have none either. `fmha_v5.py` (branch `leon/fmha_m16`) is this kernel with
     the fix.
 
 ### 3.6 Prologue, drain, epilogue
