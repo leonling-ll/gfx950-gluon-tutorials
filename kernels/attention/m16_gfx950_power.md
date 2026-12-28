@@ -28,7 +28,7 @@ Hardware used throughout:
 | gbt350 | MI350X, 8 cards (GPU 3 = BDF 0000:76:00.0 is the reference card) | 1,000 W board | 2,200 MHz |
 | MI355X | m01-29, GPU 1 (BDF 0000:15:00.0) | 1,400 W board | 2,400 MHz |
 
-All shapes are non-causal BF16 forward, D = 128, H = 8, BLOCK_M = 256, BLOCK_N = 64. *Normal* data is
+All shapes are non-causal BF16 forward, D = 128, H = 8 unless noted, BLOCK_M = 256, BLOCK_N = 64. *Normal* data is
 N(0,1). *Stress* adds large score spikes in the second half of the sequence. *Qwen* are recorded
 Q/K/V of Qwen1.5-1.8B layers 0 and 1.
 
@@ -47,7 +47,7 @@ Q/K/V of Qwen1.5-1.8B layers 0 and 1.
   (`p = exp2(s)`, no row max) and computes the row sum on the MFMA (`l = P × ones`). Only `exp2` and the
   bf16 cast remain, and they fit under the MFMAs. One check at the end of the pass proves that no
   row overflowed or underflowed. Any failing workgroup reruns in-kernel with the online softmax.
-  The kernel is one dispatch, needs no workspace, and is 465 lines.
+  The kernel is one dispatch, needs no workspace, and is 527 lines.
 - **Result.** On full grids (≥ 512 workgroups) m16_v10 beats M32 by:
   - 8%–15% on gbt350 (1,000 W);
   - 9.5%–17% on bg-1w300 (1,000 W);
@@ -380,7 +380,7 @@ the model predicts 23 capped points with 2.9% rms in ln TFLOPS. The steal law
 
 ## 3. The m16_v10 kernel
 
-`fmha_v4_m16_v10.py`, 465 lines, one dispatch, no workspace. It keeps the M32 (`fmha_v4.py`) pipeline
+`fmha_v4_m16_v10.py`, 527 lines, one dispatch, no workspace. It keeps the M32 (`fmha_v4.py`) pipeline
 and takes the 16×16 layout and the zero-origin pass with end check and in-kernel rerun from the
 earlier 16×16 kernels (v1 already had all three). Two things are new:
 
@@ -514,6 +514,7 @@ if sum(!row_ok) > 0:                                        # one CTA-wide reduc
     online launches, and none of these instructions is left. Remove it once the pinned LLVM has the fix.
   - The zero-origin pass never had them, so the bf16 results in this document are not affected.
     m32_v3 and `fmha_v4.py` have none either. `fmha_v5.py` (branch `leon/fmha_m16`) has the same fix.
+  - §5.6 compares the errors with and without the fix.
 
 ### 3.6 Prologue, drain, epilogue
 
@@ -553,7 +554,8 @@ The fast path compiled alone uses 238 VGPRs with 0 spills. The two-pass kernel r
 | `gluon_attn_fwd` | layouts, Q load, speculation and check, epilogue |
 | `run_gluon_attention(q, k, v, o, metadata, scale_on_q=True, speculate=True)` | host entry, same signature as `fmha_v4` plus `speculate` (`False` forces the online pass) |
 
-Limits: non-causal, D = 128, `N_CTX % 64 == 0`, `N_CTX ≥ 192`, `max_seqlens_q == max_seqlens_k`.
+Limits: non-causal, D = 128, `N_CTX % 64 == 0`, `N_CTX ≥ 192`, `max_seqlens_q == max_seqlens_k`, at most 2³¹
+elements per tensor (int32 offsets, §7.2).
 
 ---
 
@@ -707,6 +709,37 @@ single instructions, so no loop is proven shortest.
 - **Edge cases.** The correctness suite covers bhsd/bshd, GQA, N = 192/256/320, fp16,
   `scale_on_q=False`, Stress, overflow (Q × 40) and underflow reruns, CTAs that rerun alongside
   CTAs that do not, and NaN in K. All pass, and results are deterministic at short N.
+- **With and without the online-pass fix (§3.5).** `fmha_v5.py` against `fmha_v4.py` (M32), local MI350X,
+  Normal inputs, B1 H64 and B32 H8. The error is against an fp32 reference. The check is the one
+  `bench.py` uses (`_check_output`): limit = max(10⁻³, 2 ULP of the largest output) + 10⁻³ relative.
+  Every launch comes right after a large matmul, which is when the wrong rows appear.
+
+| Path | S | Limit | M32 max | Without the fix: failed | Without: max | With the fix: failed | With: max |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bf16, default (zero origin) | 1024 | 0.0075 | 0.00320 | 0 / 40 | 0.00362 | 0 / 40 | 0.00362 |
+| bf16, default (zero origin) | 2048 | 0.0055 | 0.00299 | 0 / 40 | 0.00205 | 0 / 40 | 0.00205 |
+| bf16, default (zero origin) | 4096 | 0.0042 | 0.00149 | 0 / 40 | 0.00133 | 0 / 40 | 0.00133 |
+| bf16, default (zero origin) | 8192 | 0.0025 | 0.00100 | 0 / 40 | 0.00095 | 0 / 40 | 0.00095 |
+| bf16, `speculate=False` | 1024 | 0.0075 | 0.00320 | **17 / 40** | **0.352** | 0 / 40 | 0.00320 |
+| bf16, `speculate=False` | 2048 | 0.0055 | 0.00299 | **26 / 40** | **0.518** | 0 / 40 | 0.00299 |
+| bf16, `speculate=False` | 4096 | 0.0042 | 0.00149 | **29 / 40** | **0.147** | 0 / 40 | 0.00149 |
+| bf16, `speculate=False` | 8192 | 0.0025 | 0.00100 | **29 / 40** | **0.095** | 0 / 40 | 0.00100 |
+| fp16 (always online) | 1024 | 0.0010 | 0.00032 | **18 / 40** | **0.500** | 0 / 40 | 0.00032 |
+| fp16 (always online) | 2048 | 0.0010 | 0.00026 | **16 / 40** | **0.314** | 0 / 40 | 0.00026 |
+| fp16 (always online) | 4096 | 0.0010 | 0.00018 | **23 / 40** | **0.162** | 0 / 40 | 0.00018 |
+| fp16 (always online) | 8192 | 0.0010 | 0.00011 | **26 / 40** | **0.121** | 0 / 40 | 0.00011 |
+
+  - **Without the fix, the online pass fails the check.** 184 of 320 launches fail. The max error is
+    0.03–0.52 per case, 36–1,800× the M32 error and about as large as the largest outputs. The table
+    shows the worse of the two shapes.
+  - **`bench.py` shows it too.** Its fp16 check (B1 H64 S8192) fails in 8 of 10 fresh processes without
+    the fix and in 0 of 4 with it. One launch per process is checked, so it can also pass by luck.
+  - **The mean error hides it.** Only 5–560 rows per failed launch are wrong. The mean rises by 0.1%–2.5% in
+    11 of the 16 online cases, and at most 2× (fp16, S1024). Look at the max error.
+  - **bf16 default is not affected.** 0 of 160 launches fail, with or without the fix. In 160 launches with
+    forced reruns, no wrong row was seen, but the rerun pass has the same invalid instructions.
+  - **With the fix, the error equals M32.** On the online pass max and mean errors are the same (within 2%).
+    On the zero-origin pass the max error is 0.63–1.13× M32 and the mean is within 0.4%.
 
 ---
 
@@ -763,7 +796,7 @@ grids. The power row of §2.2 applies.
   ≈ 300 A while the board is still at 1,310–1,380 W. It reads 299–300 A whenever this case or the
   synthetic loop is clocked down, and ≤ 287 A at Fmax. The 300 A limit is inferred from the
   readings; AGT does not flag it.
-- **With 64 heads or more the board does reach 1,400 W.** See the head-count table below.
+- **With 64 heads or more the board does reach 1,400 W** at S8192. See the two head-count tables below.
 - **It is a mixed limit.**
   - In FMHA the PPT counter is also active, 69%–83% of the time at B32 H8 S8192 and 26%–79% at
     S2048, so the power limiter acts as well.
@@ -808,6 +841,75 @@ active. m16_v10 is the mean of a rising and a falling H sweep; M32 is one sweep.
 - **1,400 W is not the fastest point.** TFLOPS is highest at H = 8–32, where the board is below the cap.
 - **Other cards.** B1 H64 reaches 1,400 W on 7 of the 8 cards of the node; 0000:f5:00.0 reads
   1,386–1,394 W. A cold card reads up to 60 W less for the first 10–20 s.
+
+**Power and current by batch size, sequence length and head count.** m16_v10 only, Normal, same card,
+2026-12-28. Mean of a rising and a falling H sweep, 6 s per row and sweep.
+
+- WGs = B·H·S/256 workgroups on 256 CUs. HBM BW = share of the HBM bandwidth in use.
+- p95 = 95th percentile of the board power in 20 ms steps. PPT = share of time the power limiter acts.
+- VDD0–VDD3 are the four GFX rails, SOC is the sum of the two SoC rails.
+- Bold = at the limit: VDD3 at 300 A, or board power. Board power counts if the mean or the p95 reaches
+  1,400 W, or if PPT is active at least 85% of the time while VDD3 is below 298 A.
+
+| B | S | H | WGs | HBM BW | Board W, mean / p95 | XCD / AID / HBM W | PPT | VDD0 / 1 / 2 A | VDD3 A | SOC A | Mean MHz | TFLOPS | Clock limited by |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 1 | 2048 | 8 | 64 | 1% | 714 / 720 | 427 / 114 / 50 | 0% | 116 / 116 / 114 | 135 | 60 | 2,389 | 403 | none: Fmax |
+| 1 | 2048 | 16 | 128 | 2% | 1,160 / 1,174 | 773 / 130 / 54 | 0% | 211 / 214 / 204 | 242 | 73 | 2,382 | 784 | none: Fmax |
+| 1 | 2048 | 32 | 256 | 3% | 1,274 / 1,290 | 822 / 146 / 61 | 12% | 254 / 251 / 241 | 278 | 88 | 1,842 | 1,114 | current peaks* |
+| 1 | 2048 | 64 | 512 | 13% | 1,358 / 1,371 | 815 / 181 / 113 | 53% | 250 / 252 / 240 | 279 | 123 | 1,839 | 1,110 | current peaks* |
+| 1 | 2048 | 128 | 1,024 | 14% | **1,393 / 1,403** | 814 / 214 / 114 | 90% | 252 / 256 / 244 | 285 | 157 | 1,811 | 1,142 | board power |
+| 1 | 2048 | 256 | 2,048 | 42% | **1,400 / 1,410** | 659 / 282 / 222 | 100% | 220 / 219 / 212 | 241 | 241 | 1,590 | 1,047 | board power |
+| 1 | 4096 | 8 | 128 | 1% | 1,221 / 1,236 | 836 / 117 / 51 | 3% | 228 / 232 / 222 | 265 | 63 | 2,379 | 895 | none: Fmax |
+| 1 | 4096 | 16 | 256 | 2% | 1,285 / 1,301 | 851 / 127 / 56 | 13% | 262 / 265 / 254 | 290 | 71 | 1,786 | 1,223 | current peaks* |
+| 1 | 4096 | 32 | 512 | 7% | 1,351 / 1,365 | 851 / 151 / 87 | 45% | 263 / 268 / 255 | 293 | 93 | 1,781 | 1,232 | current peaks* |
+| 1 | 4096 | 64 | 1,024 | 8% | 1,381 / 1,391 | 857 / 173 / 87 | 75% | 267 / 272 / 259 | **298** | 113 | 1,775 | 1,258 | VDD3 current |
+| 1 | 4096 | 128 | 2,048 | 18% | **1,400 / 1,408** | 789 / 219 / 137 | 100% | 250 / 259 / 245 | 292 | 163 | 1,726 | 1,245 | board power |
+| 1 | 4096 | 256 | 4,096 | 54% | **1,400 / 1,409** | 610 / 293 / 260 | 100% | 212 / 209 / 206 | 231 | 256 | 1,483 | 1,073 | board power |
+| 1 | 8192 | 8 | 256 | 1% | 1,281 / 1,307 | 868 / 114 / 53 | 26% | 269 / 274 / 262 | **298** | 60 | 1,752 | 1,293 | VDD3 current |
+| 1 | 8192 | 16 | 512 | 4% | 1,338 / 1,353 | 877 / 129 / 70 | 37% | 274 / 280 / 266 | **299** | 74 | 1,751 | 1,320 | VDD3 current |
+| 1 | 8192 | 32 | 1,024 | 4% | 1,364 / 1,379 | 882 / 145 / 70 | 55% | 281 / 287 / 273 | **300** | 86 | 1,745 | 1,352 | VDD3 current |
+| 1 | 8192 | 64 | 2,048 | 8% | **1,400 / 1,406** | 863 / 174 / 91 | 100% | 278 / 284 / 270 | **300** | 114 | 1,743 | 1,367 | VDD3 and board |
+| 1 | 8192 | 128 | 4,096 | 31% | **1,400 / 1,419** | 730 / 230 / 189 | 100% | 238 / 245 / 236 | 273 | 179 | 1,601 | 1,237 | board power |
+| 1 | 8192 | 256 | 8,192 | 55% | **1,400 / 1,418** | 608 / 294 / 260 | 100% | 212 / 211 / 205 | 234 | 256 | 1,416 | 1,114 | board power |
+| 32 | 2048 | 8 | 2,048 | 14% | **1,396 / 1,404** | 844 / 168 / 123 | 93% | 257 / 263 / 251 | 294 | 113 | 1,852 | 1,175 | board power |
+| 32 | 2048 | 16 | 4,096 | 14% | **1,400 / 1,405** | 843 / 169 / 125 | 99% | 259 / 265 / 251 | **298** | 114 | 1,852 | 1,193 | VDD3 and board |
+| 32 | 2048 | 32 | 8,192 | 14% | **1,399 / 1,406** | 844 / 170 / 124 | 99% | 258 / 264 / 252 | **299** | 114 | 1,862 | 1,192 | VDD3 and board |
+| 32 | 2048 | 64 | 16,384 | 14% | **1,398 / 1,407** | 824 / 190 / 125 | 96% | 255 / 261 / 248 | 297 | 132 | 1,829 | 1,183 | board power |
+| 32 | 2048 | 128 | 32,768 | 14% | **1,371 / 1,392** | 779 / 218 / 125 | 87% | 242 / 250 / 236 | 285 | 160 | 1,780 | 1,153 | board power |
+| 32 | 2048 | 256 | 65,536 | 39% | **1,386 / 1,412** | 650 / 283 / 217 | 95% | 217 / 215 / 210 | 244 | 241 | 1,589 | 1,043 | board power |
+| 32 | 4096 | 8 | 4,096 | 8% | 1,382 / 1,392 | 878 / 142 / 95 | 74% | 277 / 282 / 269 | **300** | 88 | 1,784 | 1,308 | VDD3 current |
+| 32 | 4096 | 16 | 8,192 | 8% | 1,379 / 1,388 | 875 / 142 / 94 | 77% | 277 / 282 / 269 | **300** | 88 | 1,785 | 1,309 | VDD3 current |
+| 32 | 4096 | 32 | 16,384 | 8% | 1,378 / 1,388 | 859 / 157 / 95 | 86% | 273 / 279 / 266 | **300** | 99 | 1,778 | 1,311 | VDD3 current |
+| 32 | 4096 | 64 | 32,768 | 8% | 1,354 / 1,387 | 822 / 179 / 94 | 91% | 261 / 270 / 256 | **299** | 118 | 1,754 | 1,284 | VDD3 current |
+| 32 | 4096 | 128 | 65,536 | 23% | **1,373 / 1,410** | 735 / 228 / 161 | 96% | 244 / 241 / 241 | 271 | 174 | 1,633 | 1,216 | board power |
+| 32 | 4096 | 256 | 131,072 | 53% | **1,381 / 1,414** | 596 / 293 / 260 | 96% | 208 / 204 / 200 | 229 | 255 | 1,442 | 1,062 | board power |
+| 32 | 8192 | 8 | 8,192 | 4% | 1,349 / 1,358 | 884 / 124 / 75 | 80% | 284 / 290 / 277 | **300** | 71 | 1,754 | 1,378 | VDD3 current |
+| 32 | 8192 | 16 | 16,384 | 4% | 1,346 / 1,361 | 873 / 132 / 74 | 88% | 282 / 288 / 274 | **300** | 77 | 1,755 | 1,382 | VDD3 current |
+| 32 | 8192 | 32 | 32,768 | 4% | 1,345 / 1,374 | 859 / 149 / 74 | 92% | 279 / 286 / 271 | **300** | 89 | 1,750 | 1,380 | VDD3 current |
+| 32 | 8192 | 64 | 65,536 | 13% | **1,373 / 1,407** | 812 / 187 / 119 | 97% | 266 / 267 / 259 | 296 | 127 | 1,678 | 1,341 | board power |
+| 32 | 8192 | 128 | 131,072 | 31% | **1,368 / 1,401** | 705 / 236 / 190 | 96% | 241 / 239 / 233 | 262 | 183 | 1,555 | 1,231 | board power |
+| 32 | 8192 | 256 | 262,144 | 54% | **1,389 / 1,406** | 596 / 296 / 264 | 98% | 210 / 208 / 203 | 229 | 259 | 1,398 | 1,106 | board power |
+
+\* Both averages are below their limits, but the clock is below Fmax. These launches last 0.06–0.22 ms with
+idle gaps in between, so the current most likely reaches 300 A only inside a launch (inferred).
+
+- **Few heads, S4096 and S8192: current first.** VDD3 sits at 300 A and the XCDs at 820–885 W. AID + HBM
+  draw only 170–270 W, so the board average stays at 1,280–1,380 W.
+- **H = 256: board power only.** AID + HBM draw 500–560 W, the XCDs fall to 600–660 W and VDD3 to
+  229–244 A. TFLOPS is 8–20% below the best H of the group. With a full grid (WGs ≥ 2,048), cycles per FLOP
+  change by less than 5% within a group, so the loss comes from the clock, not from waiting for memory.
+- **Where the board limit takes over.** B1: H = 128, 128 and 64 for S2048, S4096 and S8192. B32: H = 8, 128
+  and 64. HBM traffic starts to rise when K and V in use (H·S·512 bytes) reach the 256 MB of the MALL:
+  H = 256, 128 and 64 for S2048, S4096 and S8192.
+- **B32 S2048 reaches 1,400 W already at H = 8.** Short sequences read and write more data per FLOP. HBM is
+  at 14% and AID + HBM at 291 W. With B1 and few heads all test inputs fit in the MALL.
+- **B32 with H ≥ 64: the mean is 9–37 W below the p95.** One launch takes 4–250 ms and the power drops at
+  times within it, most likely when the faster XCDs wait for the slowest one (inferred).
+- **Repeatability.** The two sweeps agree within 1.2% TFLOPS and 17 W for B32, and within 3.6% and 45 W for
+  B1. The rising B1 sweep started with light loads, so the card was cooler.
+- **Tensor size limit.** The kernel computes offsets in int32, so a tensor with more than 2³¹ elements (4 GiB
+  in bf16) reads a wrong address and faults. B32 H256 S4096 and B32 H128/H256 S8192 were therefore run as 2
+  or 4 launches over slices of the batch. `fmha_v4.py` and `fmha_v5.py` compute offsets the same way.
 
 ### 7.3 Same script on both machines
 
