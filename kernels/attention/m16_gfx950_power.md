@@ -843,7 +843,14 @@ active. m16_v10 is the mean of a rising and a falling H sweep; M32 is one sweep.
   1,386–1,394 W. A cold card reads up to 60 W less for the first 10–20 s.
 
 **Power and current by batch size, sequence length and head count.** m16_v10 only, Normal, same card,
-2026-12-28. Mean of a rising and a falling H sweep, 6 s per row and sweep.
+2026-12-28. Mean of a rising and a falling H sweep, 6 s per row and sweep. Figure 10 shows the trend, the
+table below has the numbers.
+
+![MI355X board power, VDD3 current and TFLOPS against the head count H for B 1 and 32 and S 2048, 4096 and 8192](images/m16_power/mi355x_h_sweep.svg)
+
+*Figure 10. m16_v10 on MI355X at the 1,400 W cap, one group per B and S, H = 8 to 256 from left to right. S4096 and S8192, few heads: the XCDs draw 820–885 W and VDD3, one of the four GFX rails, sits near 300 A, so in most runs the current limits the clock (A) before the board reaches 1,400 W. Many heads: K and V no longer fit in the MALL, AID + HBM draw more, the XCDs and VDD3 get less, and the 1,400 W board limit acts instead (W). XCD = compute die, AID = base die, HBM = memory. A\*: the average is below 300 A, most likely only the peaks inside a launch reach it (inferred).*
+
+Columns of the table:
 
 - WGs = B·H·S/256 workgroups on 256 CUs. HBM BW = share of the HBM bandwidth in use.
 - p95 = 95th percentile of the board power in 20 ms steps. PPT = share of time the power limiter acts.
@@ -940,7 +947,7 @@ idle gaps in between, so the current most likely reaches 300 A only inside a lau
 
 ![Voltage vs clock per card, and voltage at 1,400 MHz vs idle power](images/m16_power/vf_cards.png)
 
-*Figure 10. Left: measured GFX voltage against clock, bg-1w300 and the 8 gbt350 cards. Right: the same cards at 1,400 MHz against idle board power (one idle reading per card).*
+*Figure 11. Left: measured GFX voltage against clock, bg-1w300 and the 8 gbt350 cards. Right: the same cards at 1,400 MHz against idle board power (one idle reading per card).*
 
 ---
 
@@ -978,11 +985,11 @@ CUs, at Fmax, so these are pure cycle effects.
 
 ![Hidden VALU at constant cycles lowers clock and TFLOPS](images/m16_power/coexec_exp1.png)
 
-*Figure 11. Exp. 1: K hidden `v_fma_f32` per MFMA at ~constant cycles, 1,000 W cap, near-constant operands (so the clock starts near Fmax). bg-1w300 (one run) and gbt350 (median of 8 cards, band = min–max), same binary. No cycles are added, yet clock and TFLOPS fall as hidden VALUs are added (−20% to −23% TFLOPS at K = 6 on 512×4).*
+*Figure 12. Exp. 1: K hidden `v_fma_f32` per MFMA at ~constant cycles, 1,000 W cap, near-constant operands (so the clock starts near Fmax). bg-1w300 (one run) and gbt350 (median of 8 cards, band = min–max), same binary. No cycles are added, yet clock and TFLOPS fall as hidden VALUs are added (−20% to −23% TFLOPS at K = 6 on 512×4).*
 
 ![Same VALU moved from the MFMA shadow onto the critical path](images/m16_power/coexec_exp2.png)
 
-*Figure 12. Exp. 2: 4 MFMA + 24 VALU fixed, M of the 6 VALU per MFMA moved from the MFMA shadow onto the critical path. Moving them adds cycles and raises the clock; with 256×8 ping-pong, TFLOPS barely changes until the last step (M = 6). The 512×4 series zigzags, so this test is weak; the pure `s_nop` series of §2.5 is the clean one.*
+*Figure 13. Exp. 2: 4 MFMA + 24 VALU fixed, M of the 6 VALU per MFMA moved from the MFMA shadow onto the critical path. Moving them adds cycles and raises the clock; with 256×8 ping-pong, TFLOPS barely changes until the last step (M = 6). The 512×4 series zigzags, so this test is weak; the pure `s_nop` series of §2.5 is the clean one.*
 
 ### 8.2 Spills and off-XCD traffic
 
@@ -998,15 +1005,15 @@ results are the same on bg-1w300 and all 8 gbt350 cards.
 
 ![Spill sweep: TFLOPS, power by domain, split](images/m16_power/spill_sweep.png)
 
-*Figure 13. (a) TFLOPS against live values. Scratch spills collapse throughput both capped and uncapped (latency), while AGPR copies cost ≤ 6%. (b) Power by domain at 256 CUs: the socket stays at the cap; once scratch bytes leave the XCD (≥ 144 B/lane), AID and HBM take 150–340 W from the XCDs, yet the clock (numbers on top) rises, because stalls dilute the MFMA activity. (c) Split of Δ ln TFLOPS per point. Dots: measured; diamonds: predicted with no fitted parameter.*
+*Figure 14. (a) TFLOPS against live values. Scratch spills collapse throughput both capped and uncapped (latency), while AGPR copies cost ≤ 6%. (b) Power by domain at 256 CUs: the socket stays at the cap; once scratch bytes leave the XCD (≥ 144 B/lane), AID and HBM take 150–340 W from the XCDs, yet the clock (numbers on top) rises, because stalls dilute the MFMA activity. (c) Split of Δ ln TFLOPS per point. Dots: measured; diamonds: predicted with no fitted parameter.*
 
 ![Hidden memory traffic: L2 hit vs miss](images/m16_power/spill_traffic.png)
 
-*Figure 14. (a) Throughput against hidden 256-B memory ops per wave-iteration. Capped, L2-missing traffic costs 5%–60%; the same 1 GB-ring traffic uncapped (64 CUs, dashed) costs almost nothing until the memory system backs up. (b) Split: L2-hit traffic pays latency and XCD charge only; L2-missing traffic is dominated by the uncore steal. (c) For points with little cycle change, the slowest-XCD clock follows the XCD budget with slope 1/α.*
+*Figure 15. (a) Throughput against hidden 256-B memory ops per wave-iteration. Capped, L2-missing traffic costs 5%–60%; the same 1 GB-ring traffic uncapped (64 CUs, dashed) costs almost nothing until the memory system backs up. (b) Split: L2-hit traffic pays latency and XCD charge only; L2-missing traffic is dominated by the uncore steal. (c) For points with little cycle change, the slowest-XCD clock follows the XCD budget with slope 1/α.*
 
 ![Spill results on 8 gbt350 cards vs bg-1w300](images/m16_power/spill_cards.png)
 
-*Figure 15. (a) TFLOPS relative to no spill against live values, 256 CUs capped: the 8 gbt350 curves (orange) lie on the bg-1w300 curve (blue). (b) Split of Δ ln TFLOPS per level; left bar bg-1w300, right hatched bar gbt350 median; the error bar on the measured dot spans the 8 cards. (c) Hidden 256-B memory ops per wave-iteration: traffic that misses L2 (1 GB ring, solid) costs the same on every card; L2 hits (dashed) cost little.*
+*Figure 16. (a) TFLOPS relative to no spill against live values, 256 CUs capped: the 8 gbt350 curves (orange) lie on the bg-1w300 curve (blue). (b) Split of Δ ln TFLOPS per level; left bar bg-1w300, right hatched bar gbt350 median; the error bar on the measured dot spans the 8 cards. (c) Hidden 256-B memory ops per wave-iteration: traffic that misses L2 (1 GB ring, solid) costs the same on every card; L2 hits (dashed) cost little.*
 
 - **0.5 scratch op per wave-iteration already costs −8.1%.** That is one load and one store per
   16 MFMAs. Register count alone is free: 250–256 VGPRs without loop spills cost 0%.
@@ -1028,7 +1035,7 @@ results are the same on bg-1w300 and all 8 gbt350 cards.
 
 ![Price ladder of instruction and spill placements](images/m16_power/spill_ladder.png)
 
-*Figure 16. Price of each placement. The power part (solid) is paid even when the latency is hidden; the hatched part is the exposed cycles measured in this code. Compute and LDS rows are τ from §2.5; spill and memory rows come from the spill study (base C₀ = 290 cycles, 2 waves/SIMD; 146 cycles, 1 wave/SIMD for AGPR copies).*
+*Figure 17. Price of each placement. The power part (solid) is paid even when the latency is hidden; the hatched part is the exposed cycles measured in this code. Compute and LDS rows are τ from §2.5; spill and memory rows come from the spill study (base C₀ = 290 cycles, 2 waves/SIMD; 146 cycles, 1 wave/SIMD for AGPR copies).*
 
 ### 8.3 Scheduling rules that follow
 
