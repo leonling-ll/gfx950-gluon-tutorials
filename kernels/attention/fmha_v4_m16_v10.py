@@ -32,7 +32,6 @@ Pipeline per K/V tile t (2 waves per SIMD ping-pong between dot and mem clusters
 """
 
 import os
-import re
 import sys
 
 # The llirSched LLVM plugin resolves LLVM symbols from libtriton at dlopen time,
@@ -76,67 +75,6 @@ LAST_KERNEL = None  # compiled kernel of the last launch (for register / ISA ins
 
 
 # ---------------------------------------------------------------------------
-# Workaround: invalid packed-fp32 encodings from the pinned LLVM
-# ---------------------------------------------------------------------------
-# On gfx950, v_pk_add_f32 / v_pk_mul_f32 must not set op_sel on src1 alone, and v_pk_fma_f32
-# must not set it on src1 or src2. LLVM before llvm-project #233970 (2026-11-02) still emits
-# them. The online pass hits this in s - m (two rows share one register pair for m): the
-# subtraction is now and then dropped for 16 lanes, and a launch returns a few wrong rows.
-# Rewrite the assembly the way LLVM used to: swap the operands of add / mul, split fma in two.
-# With a fixed LLVM nothing matches and this does nothing; remove it then.
-
-_PK_F32 = re.compile(r"^(\s*)v_pk_(add|mul|fma)_f32 v\[(\d+):\d+\], ([^;\n]*?)((?: \w+:\[[01,]+\])*)(?=\s*(?:;|$))", re.M)
-
-_BAD_PK_F32 = re.compile(r"v_pk_(?:add|mul)_f32 [^;\n]* op_sel:\[0,1\].*|v_pk_fma_f32 [^;\n]* op_sel:\[[01],(?:1,[01]|0,1)\].*")
-
-
-def _legalize_pk_f32(asm):
-    def fix(match):
-        indent, op, dst, srcs, mods = match.groups()
-        srcs = srcs.split(", ")
-        mods = {name: bits.split(",") for name, bits in re.findall(r"(\w+):\[([01,]+)\]", mods)}
-        op_sel = mods.get("op_sel", ["0"] * len(srcs))
-        if op == "fma" and "1" in op_sel[1:]:
-            halves = []
-            for half, (sel, neg) in enumerate((("op_sel", "neg_lo"), ("op_sel_hi", "neg_hi"))):
-                sel, neg = mods.get(sel, [str(half)] * 3), mods.get(neg, ["0"] * 3)
-                regs = [re.fullmatch(r"([vs])\[(\d+):\d+\]", src) for src in srcs]
-                args = [f"{r[1]}{int(r[2]) + int(b)}" if r else src for r, src, b in zip(regs, srcs, sel)]
-                args = [f"-{a}" if n == "1" else a for a, n in zip(args, neg)]
-                halves.append((f"v{int(dst) + half}", args))
-            if halves[0][0] in (a.lstrip("-") for a in halves[1][1]):
-                halves.reverse()
-            if halves[0][0] in (a.lstrip("-") for a in halves[1][1]):
-                raise RuntimeError(f"fmha_v4_m16_v10: cannot legalize for gfx950: {match[0].strip()}")
-            return "\n".join(f"{indent}v_fma_f32 {d}, {', '.join(args)}" for d, args in halves)
-        if op != "fma" and op_sel == ["0", "1"]:
-            mods = "".join(f" {name}:[{b},{a}]" for name, (a, b) in mods.items())
-            return f"{indent}v_pk_{op}_f32 v[{dst}:{int(dst) + 1}], {srcs[1]}, {srcs[0]}{mods}"
-        return match[0]
-
-    asm = _PK_F32.sub(fix, asm)
-    left = _BAD_PK_F32.search(asm)
-    if left:
-        raise RuntimeError(f"fmha_v4_m16_v10: invalid gfx950 encoding left in the assembly: {left[0].strip()}")
-    return asm
-
-
-def _install_pk_f32_workaround():
-    from triton.backends.amd.compiler import HIPBackend
-
-    make_amdgcn = HIPBackend.make_amdgcn
-
-    def make_legal_amdgcn(src, metadata, options):
-        asm = make_amdgcn(src, metadata, options)
-        return _legalize_pk_f32(asm) if options.arch == "gfx950" else asm
-
-    HIPBackend.make_amdgcn = staticmethod(make_legal_amdgcn)
-
-
-_install_pk_f32_workaround()
-
-
-# ---------------------------------------------------------------------------
 # Softmax pieces
 # ---------------------------------------------------------------------------
 
@@ -160,10 +98,12 @@ def _concat_halves(x, y):
 @gluon.jit
 def _exp2(s, m, qk_scale: gl.constexpr, SCALE_ON_Q: gl.constexpr, ONLINE: gl.constexpr):
     if ONLINE:
-        if SCALE_ON_Q:
-            x = s - m[:, None]
-        else:
-            x = gl.fma(s, qk_scale, -m[:, None])
+        # Keep m the first operand: a packed subtract reads one m for both of its lanes, and as
+        # the second operand that can give v_pk_add_f32 op_sel:[0,1]. gfx950 does not support it
+        # (wrong rows now and then), but LLVM before llvm-project #233970 emits it. The order is
+        # safe in a subtract; the compiler may swap the operands of an add or fma.
+        x = m[:, None] - s
+        x = -x if SCALE_ON_Q else x * -qk_scale
     else:
         if SCALE_ON_Q:
             x = s
@@ -177,11 +117,10 @@ def _origin(qk, m_run, qk_scale: gl.constexpr, SCALE_ON_Q: gl.constexpr, ONLINE:
     """Online: lazy per-row origin, moved only when the tile max beats it by > 8 (log2)."""
     if ONLINE:
         m_ij = nan_propagating_max(qk, axis=1)
-        if not SCALE_ON_Q:
-            m_ij = m_ij * qk_scale
+        m_scale: gl.constexpr = 1.0 if SCALE_ON_Q else qk_scale  # m has the units of s
         m_cand = gl.maximum(m_run, m_ij, propagate_nan=tl.PropagateNan.ALL)
-        m_new = gl.where(m_cand - m_run > 8.0, m_cand, m_run)
-        alpha = gl.exp2(m_run - m_new)
+        m_new = gl.where(m_cand - m_run > 8.0 / m_scale, m_cand, m_run)
+        alpha = gl.exp2((m_run - m_new) * m_scale)
     else:
         m_new = m_run
         alpha = m_run
@@ -495,7 +434,7 @@ def gluon_attn_fwd(Q, K, V, SM_SCALE: gl.constexpr, L, Out,
     o_val = gl.convert_layout(acc.to(Out.dtype.element_ty), o_layout, assert_trivial=True)
     gl.store(o_ptrs, o_val, mask=o_rows[:, None] < N_CTX)
     lse_rows = start_m * BLOCK_M + gl.arange(0, BLOCK_M, layout=mma_m_layout)
-    lse = (m_run + gl.log2(l_row)) * 0.6931471805599453
+    lse = (m_run * (1.0 if SCALE_ON_Q else qk_scale) + gl.log2(l_row)) * 0.6931471805599453
     gl.store(L + (off_z * HQ + off_h_q) * N_CTX + lse_rows, lse, mask=lse_rows < N_CTX)
 
 

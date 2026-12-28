@@ -47,7 +47,7 @@ Q/K/V of Qwen1.5-1.8B layers 0 and 1.
   (`p = exp2(s)`, no row max) and computes the row sum on the MFMA (`l = P × ones`). Only `exp2` and the
   bf16 cast remain, and they fit under the MFMAs. One check at the end of the pass proves that no
   row overflowed or underflowed. Any failing workgroup reruns in-kernel with the online softmax.
-  The kernel is one dispatch, needs no workspace, and is 527 lines.
+  The kernel is one dispatch, needs no workspace, and is 466 lines.
 - **Result.** On full grids (≥ 512 workgroups) m16_v10 beats M32 by:
   - 8%–15% on gbt350 (1,000 W);
   - 9.5%–17% on bg-1w300 (1,000 W);
@@ -380,7 +380,7 @@ the model predicts 23 capped points with 2.9% rms in ln TFLOPS. The steal law
 
 ## 3. The m16_v10 kernel
 
-`fmha_v4_m16_v10.py`, 527 lines, one dispatch, no workspace. It keeps the M32 (`fmha_v4.py`) pipeline
+`fmha_v4_m16_v10.py`, 466 lines, one dispatch, no workspace. It keeps the M32 (`fmha_v4.py`) pipeline
 and takes the 16×16 layout and the zero-origin pass with end check and in-kernel rerun from the
 earlier 16×16 kernels (v1 already had all three). Two things are new:
 
@@ -509,9 +509,12 @@ if sum(!row_ok) > 0:                                        # one CTA-wide reduc
   - **Before the fix:** built with the upstream `libLlirSched.so`, 157 of 240 online launches had a few
     wrong rows (S4096 H64, each launch right after a large matmul). Built with `libLlirSched_v16.so`
     or with no plugin, no wrong row was seen, but the invalid instructions were in the binary.
-  - **Fix:** `_legalize_pk_f32` rewrites these instructions after codegen: it swaps the two operands,
-    so the result, the instruction count and the speed stay the same. After it: 0 wrong rows in 240
-    online launches, and none of these instructions is left. Remove it once the pinned LLVM has the fix.
+  - **Fix:** the kernel now computes `x = m − s` and `exp2(−x)`. `m` is then the first operand, where
+    `op_sel` is allowed, and the negation is part of `v_exp_f32`. A subtract keeps its operand order. An add
+    does not: `(−m) + s` still gave 25 invalid instructions instead of 44.
+  - **After the fix:** none of these instructions is left, 0 of 360 online launches had a wrong row (with both
+    `.so` files), and the instruction count and the speed stay the same. Only fp16 with `scale_on_q=False` is
+    1.8% slower: it needs a subtract and a multiply instead of one fma.
   - The zero-origin pass never had them, so the bf16 results in this document are not affected.
     m32_v3 and `fmha_v4.py` have none either. `fmha_v4_m16.py` (branch `leon/fmha_m16`, the cleaned-up m16_v10)
     has the same fix.
@@ -711,7 +714,8 @@ single instructions, so no loop is proven shortest.
   `scale_on_q=False`, Stress, overflow (Q × 40) and underflow reruns, CTAs that rerun alongside
   CTAs that do not, and NaN in K. All pass, and results are deterministic at short N.
 - **With and without the online-pass fix (§3.5).** `fmha_v4_m16.py` against `fmha_v4.py` (M32), bg-1w300,
-  Normal inputs, B1 H64 and B32 H8. The error is against an fp32 reference. The check is the one
+  Normal inputs, B1 H64 and B32 H8. Measured with an earlier fix that rewrote the assembly; the output of the
+  current one is bit-identical. The error is against an fp32 reference. The check is the one
   `bench.py` uses (`_check_output`): limit = max(10⁻³, 2 ULP of the largest output) + 10⁻³ relative.
   Every launch comes right after a large matmul, which is when the wrong rows appear.
 
