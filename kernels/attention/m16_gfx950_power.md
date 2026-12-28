@@ -503,16 +503,17 @@ if sum(!row_ok) > 0:                                        # one CTA-wide reduc
   - fp16 (5-bit exponent) never speculates.
 - **None of the tested inputs reruns.** The largest scores seen are 9.9 (Normal), 24.9 (Qwen L1),
   59.5 (Stress) and 74.5 (Qwen L0).
-- **Known issue in the online pass (fp16, and bf16 with `speculate=False` or a rerun).** The pinned
+- **Fixed issue in the online pass (fp16, and bf16 with `speculate=False` or a rerun).** The pinned
   LLVM emits `v_pk_add_f32 … op_sel:[0,1]` for `s − m`. That encoding is invalid on gfx950
   (llvm-project #233970 fixes it) and can drop the subtraction for 16 lanes.
-  - Built with the upstream `libLlirSched.so`, 105 of 240 online launches had a few wrong rows
-    (S4096 H64, each launch right after a large matmul).
-  - Built with `libLlirSched_v16.so` or with no plugin, no wrong row was seen, but the 39–41 invalid
-    instructions are still in the binary.
-  - The zero-origin pass has none of them, so the bf16 results in this document are not affected.
-  - m32_v3 and `fmha_v4.py` have none either. `fmha_v5.py` (branch `leon/fmha_m16`) is this kernel with
-    the fix.
+  - **Before the fix:** built with the upstream `libLlirSched.so`, 157 of 240 online launches had a few
+    wrong rows (S4096 H64, each launch right after a large matmul). Built with `libLlirSched_v16.so`
+    or with no plugin, no wrong row was seen, but the invalid instructions were in the binary.
+  - **Fix:** `_legalize_pk_f32` rewrites these instructions after codegen: it swaps the two operands,
+    so the result, the instruction count and the speed stay the same. After it: 0 wrong rows in 240
+    online launches, and none of these instructions is left. Remove it once the pinned LLVM has the fix.
+  - The zero-origin pass never had them, so the bf16 results in this document are not affected.
+    m32_v3 and `fmha_v4.py` have none either. `fmha_v5.py` (branch `leon/fmha_m16`) has the same fix.
 
 ### 3.6 Prologue, drain, epilogue
 

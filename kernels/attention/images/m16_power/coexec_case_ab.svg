@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="318" font-family="Helvetica, Arial, sans-serif" viewBox="0 0 920 318" role="img" aria-label="Causal chain comparison: broken naive intuition versus true PowerCap energy conservation"><rect width="100%" height="100%" fill="#fffefa"/>
+  <rect width="920" height="318" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="20" y="28" font-size="14" font-weight="700" fill="#0f172a">Dissecting the Co-Execution Paradox under 1,000 W PowerCap (bg-1w300, alpha = 1.43)</text>
+  <text x="20" y="46" font-size="11" fill="#64748b">Same GPU, same S8192 Normal workload, 4-round 100% KFD-exclusive paired runs (96/96 windows)</text>
+
+  <!-- Row 1: Positive Control (v6_nop0) -->
+  <rect x="20" y="64" width="880" height="96" rx="8" fill="#f0fdfa" stroke="#99f6e4"/>
+  <text x="34" y="84" font-size="12" font-weight="700" fill="#0f766e">CASE A · Positive Control (v6_nop0: remove 2x s_nop 7) — TRUE physics at fixed Q_tot</text>
+
+  <rect x="34" y="96" width="168" height="50" rx="6" fill="#ffffff" stroke="#5eead4"/>
+  <text x="118" y="116" font-size="11" font-weight="700" fill="#0f172a" text-anchor="middle">Pure Stall Removal</text>
+  <text x="118" y="134" font-size="10" fill="#475569" text-anchor="middle" font-family="IBM Plex Mono, monospace">CD=71, VALU=144, 0sp</text>
+
+  <path d="M204 121 H234" stroke="#0f766e" stroke-width="2" fill="none"/>
+  <polygon points="234,116 244,121 234,126" fill="#0f766e"/>
+
+  <rect x="246" y="96" width="182" height="50" rx="6" fill="#ffffff" stroke="#5eead4"/>
+  <text x="337" y="116" font-size="11" font-weight="700" fill="#0f766e" text-anchor="middle">MFMA Eff 84.6 → 85.8%</text>
+  <text x="337" y="134" font-size="10" fill="#475569" text-anchor="middle" font-family="IBM Plex Mono, monospace">WG cyc -1.56% (335k)</text>
+
+  <path d="M430 121 H460" stroke="#0f766e" stroke-width="2" fill="none"/>
+  <polygon points="460,116 470,121 460,126" fill="#0f766e"/>
+
+  <rect x="472" y="96" width="194" height="50" rx="6" fill="#ffffff" stroke="#5eead4"/>
+  <text x="569" y="116" font-size="11" font-weight="700" fill="#0f172a" text-anchor="middle">Clk -0.89% &amp; V(f)^2 drops</text>
+  <text x="569" y="134" font-size="10" fill="#0f766e" text-anchor="middle" font-family="IBM Plex Mono, monospace">E_XCD: 5.598 → 5.562 J</text>
+
+  <path d="M668 121 H698" stroke="#0f766e" stroke-width="2" fill="none"/>
+  <polygon points="698,116 708,121 698,126" fill="#0f766e"/>
+
+  <rect x="710" y="96" width="176" height="50" rx="6" fill="#0f766e"/>
+  <text x="798" y="116" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">NET WIN: +0.55%</text>
+  <text x="798" y="134" font-size="10" fill="#ccfbf1" text-anchor="middle" font-family="IBM Plex Mono, monospace">1,057.5 TF (6/6 wins)</text>
+
+  <!-- Row 2: Confounded Case (v6_sym_b1) -->
+  <rect x="20" y="176" width="880" height="118" rx="8" fill="#fff7ed" stroke="#fed7aa"/>
+  <text x="34" y="196" font-size="12" font-weight="700" fill="#c2410c">CASE B · Confounded Unpacking (v6_sym_b1: unpack v_pk_add_f32) — BROKEN invariance link</text>
+
+  <rect x="34" y="208" width="168" height="72" rx="6" fill="#ffffff" stroke="#fdba74"/>
+  <text x="118" y="227" font-size="11" font-weight="700" fill="#0f172a" text-anchor="middle">50/50 Unpacked Co-Exec</text>
+  <text x="118" y="244" font-size="9.8" fill="#475569" text-anchor="middle" font-family="IBM Plex Mono, monospace">Loop 4,734 (-0.90%)</text>
+  <text x="118" y="260" font-size="9.8" fill="#0f766e" text-anchor="middle" font-family="IBM Plex Mono, monospace">MFMA Eff 86.52% (0 pk)</text>
+  <text x="118" y="274" font-size="9.5" fill="#c2410c" text-anchor="middle" font-family="IBM Plex Mono, monospace">ov_valu +196 cyc</text>
+
+  <path d="M204 244 H234" stroke="#c2410c" stroke-width="2" fill="none"/>
+  <polygon points="234,239 244,244 234,249" fill="#c2410c"/>
+
+  <rect x="246" y="208" width="234" height="72" rx="6" fill="#fef2f2" stroke="#fca5a5" stroke-width="1.5"/>
+  <text x="363" y="226" font-size="10.5" font-weight="700" fill="#b91c1c" text-anchor="middle">BROKEN LINK: 3 Hidden Side Effects</text>
+  <text x="256" y="243" font-size="9.8" fill="#7f1d1d" font-family="IBM Plex Mono, monospace">1) CD_chain 71 → 58 (-13 chains)</text>
+  <text x="256" y="258" font-size="9.8" fill="#7f1d1d" font-family="IBM Plex Mono, monospace">2) VALU 144 → 160 (+16 ops, Q_tot↑)</text>
+  <text x="256" y="273" font-size="9.8" fill="#7f1d1d" font-family="IBM Plex Mono, monospace">3) 12 spills (+1630c drain, P_XCD -3.7W)</text>
+
+  <path d="M482 244 H512" stroke="#c2410c" stroke-width="2" fill="none"/>
+  <polygon points="512,239 522,244 512,249" fill="#c2410c"/>
+
+  <rect x="524" y="208" width="166" height="72" rx="6" fill="#ffffff" stroke="#fdba74"/>
+  <text x="607" y="227" font-size="10.8" font-weight="700" fill="#0f172a" text-anchor="middle">2.3x Leverage Penalty</text>
+  <text x="607" y="244" font-size="9.8" fill="#0f766e" text-anchor="middle" font-family="IBM Plex Mono, monospace">WG cyc -0.31% → +0.09%</text>
+  <text x="607" y="259" font-size="9.8" fill="#b91c1c" text-anchor="middle" font-family="IBM Plex Mono, monospace">Q_tot +0.64%* → -0.44%</text>
+  <text x="607" y="274" font-size="9.8" fill="#b91c1c" text-anchor="middle" font-family="IBM Plex Mono, monospace">P_XCD -0.56%  → -0.39%</text>
+
+  <path d="M692 244 H718" stroke="#c2410c" stroke-width="2" fill="none"/>
+  <polygon points="718,239 728,244 718,249" fill="#c2410c"/>
+
+  <rect x="730" y="208" width="156" height="72" rx="6" fill="#dc2626"/>
+  <text x="808" y="234" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">REGRESSION</text>
+  <text x="808" y="252" font-size="10.5" fill="#fee2e2" text-anchor="middle" font-family="IBM Plex Mono, monospace">-0.74% vs nop0</text>
+  <text x="808" y="268" font-size="10" fill="#fecaca" text-anchor="middle" font-family="IBM Plex Mono, monospace">1,049.7 TF (-0.19%)</text>
+  <text x="34" y="306" font-size="9.5" fill="#64748b">* Q_tot is inferred from the measured TFLOPS with the power law (+0.99% if inferred from the mean clock). It was not measured directly. The three terms add up to -0.74%.</text>
+</svg>
