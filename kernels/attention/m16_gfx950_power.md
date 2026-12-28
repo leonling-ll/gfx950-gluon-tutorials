@@ -513,7 +513,8 @@ if sum(!row_ok) > 0:                                        # one CTA-wide reduc
     so the result, the instruction count and the speed stay the same. After it: 0 wrong rows in 240
     online launches, and none of these instructions is left. Remove it once the pinned LLVM has the fix.
   - The zero-origin pass never had them, so the bf16 results in this document are not affected.
-    m32_v3 and `fmha_v4.py` have none either. `fmha_v5.py` (branch `leon/fmha_m16`) has the same fix.
+    m32_v3 and `fmha_v4.py` have none either. `fmha_v4_m16.py` (branch `leon/fmha_m16`, the cleaned-up m16_v10)
+    has the same fix.
   - §5.6 compares the errors with and without the fix.
 
 ### 3.6 Prologue, drain, epilogue
@@ -709,7 +710,7 @@ single instructions, so no loop is proven shortest.
 - **Edge cases.** The correctness suite covers bhsd/bshd, GQA, N = 192/256/320, fp16,
   `scale_on_q=False`, Stress, overflow (Q × 40) and underflow reruns, CTAs that rerun alongside
   CTAs that do not, and NaN in K. All pass, and results are deterministic at short N.
-- **With and without the online-pass fix (§3.5).** `fmha_v5.py` against `fmha_v4.py` (M32), local MI350X,
+- **With and without the online-pass fix (§3.5).** `fmha_v4_m16.py` against `fmha_v4.py` (M32), bg-1w300,
   Normal inputs, B1 H64 and B32 H8. The error is against an fp32 reference. The check is the one
   `bench.py` uses (`_check_output`): limit = max(10⁻³, 2 ULP of the largest output) + 10⁻³ relative.
   Every launch comes right after a large matmul, which is when the wrong rows appear.
@@ -916,7 +917,8 @@ idle gaps in between, so the current most likely reaches 300 A only inside a lau
   B1. The rising B1 sweep started with light loads, so the card was cooler.
 - **Tensor size limit.** The kernel computes offsets in int32, so a tensor with more than 2³¹ elements (4 GiB
   in bf16) reads a wrong address and faults. B32 H256 S4096 and B32 H128/H256 S8192 were therefore run as 2
-  or 4 launches over slices of the batch. `fmha_v4.py` and `fmha_v5.py` compute offsets the same way.
+  or 4 launches over slices of the batch. `fmha_v4.py` and `fmha_v4_m16.py` compute offsets the
+  same way.
 
 ### 7.3 Same script on both machines
 
