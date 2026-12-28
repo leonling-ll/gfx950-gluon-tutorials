@@ -503,6 +503,16 @@ if sum(!row_ok) > 0:                                        # one CTA-wide reduc
   - fp16 (5-bit exponent) never speculates.
 - **None of the tested inputs reruns.** The largest scores seen are 9.9 (Normal), 24.9 (Qwen L1),
   59.5 (Stress) and 74.5 (Qwen L0).
+- **Known issue in the online pass (fp16, and bf16 with `speculate=False` or a rerun).** The pinned
+  LLVM emits `v_pk_add_f32 … op_sel:[0,1]` for `s − m`. That encoding is invalid on gfx950
+  (llvm-project #233970 fixes it) and can drop the subtraction for 16 lanes.
+  - Built with the upstream `libLlirSched.so`, 105 of 240 online launches had a few wrong rows
+    (S4096 H64, each launch right after a large matmul).
+  - Built with `libLlirSched_v16.so` or with no plugin, no wrong row was seen, but the 39–41 invalid
+    instructions are still in the binary.
+  - The zero-origin pass has none of them, so the bf16 results in this document are not affected.
+  - m32_v3 and `fmha_v4.py` have none either. `fmha_v5.py` (branch `leon/fmha_v5`) is this kernel with
+    the fix.
 
 ### 3.6 Prologue, drain, epilogue
 
@@ -748,12 +758,14 @@ grids. The power row of §2.2 applies.
 
 ### 7.2 MI355X at 1,400 W: rail current and board power together
 
-- **VDD3 is the rail that runs out.** On MI355X the GFX rail VDD3 reaches ≈ 300 A before the board
-  reaches 1,400 W. It reads 299–300 A whenever S8192 FMHA or the synthetic loop is clocked down,
-  and ≤ 287 A at Fmax. The 300 A limit is inferred from the readings; AGT does not flag it.
+- **VDD3 is the rail that runs out first.** With 8 heads (B32 H8, S8192) the GFX rail VDD3 reaches
+  ≈ 300 A while the board is still at 1,310–1,380 W. It reads 299–300 A whenever this case or the
+  synthetic loop is clocked down, and ≤ 287 A at Fmax. The 300 A limit is inferred from the
+  readings; AGT does not flag it.
+- **With 64 heads or more the board does reach 1,400 W.** See the head-count table below.
 - **It is a mixed limit.**
-  - In FMHA the PPT counter is also active, 69%–83% of the time at S8192 and 26%–79% at S2048, so
-    the power limiter acts as well.
+  - In FMHA the PPT counter is also active, 69%–83% of the time at B32 H8 S8192 and 26%–79% at
+    S2048, so the power limiter acts as well.
   - At S2048 VDD3 reads 287–300 A and the board draws 1,324–1,390 W, because HBM/SoC/IO take
     51–83 W more than at S8192.
   - M32 on S2048 Stress sits at both limits at once: 300 A and 1,390 W.
@@ -766,6 +778,35 @@ grids. The power row of §2.2 applies.
 
   So the larger MI355X lead comes at least partly from *where* the limit acts, and the pure-TDC
   exponent of §2.2 is not proven by this data.
+
+**Head count decides whether the board reaches 1,400 W.** S8192 Normal, B×H = 256, so work and total
+memory are the same in every row. Warm card, GPU 1 (0000:15:00.0). XCD, AID (base dies) and HBM power
+come from the `pm_metrics` energy counters. PPT is the share of time the board power limiter is
+active. m16_v10 is the mean of a rising and a falling H sweep; M32 is one sweep.
+
+| H | Heads per XCD | HBM BW | Board W | XCD W | AID + HBM W | PPT | VDD3 A | Mean MHz | m16_v10 TFLOPS | M32 board W | M32 TFLOPS | Lead |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 0.5 | 4% | 1,343 | 876 | 207 | 80% | 300 | 1,743 | 1,364 | 1,334 | 1,190 | +14.6% |
+| 8 | 1 | 4% | 1,344 | 883 | 197 | 78% | 300 | 1,753 | 1,372 | 1,325 | 1,189 | +15.4% |
+| 16 | 2 | 4% | 1,353 | 881 | 206 | 82% | 300 | 1,752 | 1,376 | 1,331 | 1,189 | +15.7% |
+| 32 | 4 | 4% | 1,363 | 876 | 220 | 83% | 300 | 1,751 | 1,376 | 1,344 | 1,190 | +15.6% |
+| 64 | 8 | 10% | 1,396 | 847 | 283 | 95% | 300 | 1,725 | 1,364 | 1,384 | 1,189 | +14.7% |
+| 128 | 16 | 31% | 1,398 | 731 | 420 | 99% | 273 | 1,600 | 1,234 | 1,400 | 1,105 | +11.7% |
+| 256 | 32 | 55% | 1,400 | 606 | 558 | 100% | 234 | 1,414 | 1,115 | 1,400 | 1,016 | +9.7% |
+
+- **Rule.** Board = XCD + AID + HBM + other, and other is about 265 W (236–248 W at H ≥ 128). VDD3 at
+  300 A holds the XCDs at about 880 W. So the board reaches 1,400 W only if AID + HBM draw at least
+  1,400 − 880 − 265 ≈ 255 W.
+- **H sets AID + HBM power.** `remap_xcd` gives each XCD H/8 heads. K and V of one head are 4 MB at
+  S8192, so H heads keep 4·H MB in use. Up to H = 32 that fits in the 256 MB MALL and HBM is almost
+  idle. H = 64 is just at 256 MB. Above it, K/V come from HBM. (The MALL step is inferred from the HBM
+  bandwidth, not measured directly.)
+- **Three regions.** H ≤ 32: current-bound, board below 1,400 W. H = 64: both limits at once.
+  H ≥ 128: power-bound only; memory takes power from the XCDs, so VDD3, clock and TFLOPS all fall.
+  Cycles stay within 1.3% in all rows.
+- **1,400 W is not the fastest point.** TFLOPS is highest at H = 8–32, where the board is below the cap.
+- **Other cards.** B1 H64 reaches 1,400 W on 7 of the 8 cards of the node; 0000:f5:00.0 reads
+  1,386–1,394 W. A cold card reads up to 60 W less for the first 10–20 s.
 
 ### 7.3 Same script on both machines
 
